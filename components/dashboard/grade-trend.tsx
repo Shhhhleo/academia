@@ -70,7 +70,7 @@ export function GradeTrend({
         <p className="py-16 text-center text-sm text-muted-foreground">Log a few graded tasks to see your trend line.</p>
       )}
       {current && (
-        <dl key={metric} className="anim-fade mt-4 grid grid-cols-2 gap-x-6 border-t pt-4 sm:flex sm:gap-x-12">
+        <dl key={`figures-${metric}`} className="anim-fade mt-4 grid grid-cols-2 gap-x-6 border-t pt-4 sm:flex sm:gap-x-12">
           <Figure label={isTotal ? "Current points" : "Current average"} value={show(current)} unit={unit} />
           <Figure label={isTotal ? "Peak points" : "Peak average"} value={show(peak)} unit={unit} note={peakNote(peak, peak[metric] === current[metric])} />
         </dl>
