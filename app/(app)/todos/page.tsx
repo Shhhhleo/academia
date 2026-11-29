@@ -10,10 +10,8 @@ export default async function TodosPage() {
   const [ws, todos] = await Promise.all([getWorkspace(), getTodos()])
   return (
     <>
-      <PageHeader title="To-do" description="Everything you need to get done, from revision tasks to forms to hand in. Tasks with a due date appear in your daily brief." />
-      <div className="max-w-3xl">
-        <TodoBoard todos={todos} today={localDay(new Date(), ws.profile.timezone)} />
-      </div>
+      <PageHeader title="To-do" description="Homework, revision and forms to hand in, sorted by when they are due. Tasks with a due date also show up in your Daily Brief." />
+      <TodoBoard todos={todos} today={localDay(new Date(), ws.profile.timezone)} />
     </>
   )
 }

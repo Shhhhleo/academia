@@ -126,11 +126,12 @@ const STEPS: TourStep[] = [
     title: () => "Bring in ManageBac",
     body: () => (
       <>
-        Paste your ManageBac calendar link and Academia imports your deadlines and matches them to your subjects. Google
-        Calendar works too, in both directions. Academia never asks for your ManageBac password.
+        ManageBac and Google Calendar connections live under{" "}
+        <strong className="font-medium text-foreground">Calendar</strong>, in the Connections tab. Paste your ManageBac
+        calendar link and Academia imports your deadlines. It never asks for your ManageBac password.
       </>
     ),
-    targets: ["nav-connect", "mobile-menu"],
+    targets: ["nav-workspace", "mobile-menu"],
     fallbackNote: MOBILE_MENU_NOTE,
     placement: "right",
   },

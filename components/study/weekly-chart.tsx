@@ -14,19 +14,19 @@ export function WeeklyStudyChart({ days, goal }: { days: Day[]; goal: number }) 
   const goalPct = (goal / max) * 100
   return (
     <ChartFrame
-      title="Weekly progress"
+      title="This week"
       summary={`${hit} of 7 days at or above your ${formatMinutes(goal)} goal.`}
       chart={
         <div className="relative">
           <div className="relative flex h-48 items-end gap-2 sm:gap-3" role="img" aria-label={days.map((d) => `${format(parseISO(d.date), "EEEE")}: ${formatMinutes(d.minutes)}`).join(", ")}>
             <div className="pointer-events-none absolute inset-x-0 border-t border-dashed border-muted-foreground/60" style={{ bottom: `${goalPct}%` }} aria-hidden="true">
-              <span className="absolute -top-5 right-0 text-[10px] text-muted-foreground">Goal {formatMinutes(goal)}</span>
+              <span className="absolute -top-5 right-0 text-[11px] text-muted-foreground">Goal {formatMinutes(goal)}</span>
             </div>
             {days.map((d) => (
               <div key={d.date} className="flex h-full flex-1 flex-col justify-end">
                 <div
                   className={cn(
-                    "w-full rounded-t-md transition-[height] duration-500",
+                    "anim-grow-y w-full rounded-t-md transition-[height] duration-500",
                     d.minutes >= goal ? "bg-success" : d.minutes > 0 ? "bg-primary/80" : "bg-muted",
                     d.isFuture && "opacity-40",
                   )}
