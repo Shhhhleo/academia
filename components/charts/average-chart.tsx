@@ -1,7 +1,7 @@
 "use client"
 
 import { format, parseISO } from "date-fns"
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+import { Area, AreaChart, CartesianGrid, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 
 export interface AveragePoint {
   date: string
@@ -10,18 +10,30 @@ export interface AveragePoint {
   subjects: number
 }
 
+/** A point called out on the line (current, peak…); the active one is enlarged and gets a guide line. */
+export interface ChartMark {
+  id: string
+  date: string
+  value: number
+  color: string
+  active: boolean
+}
+
 /** Single series over time: average grade across subjects, or their total points (title outside names it). */
 export function AverageChart({
   points,
   height = 220,
   metric = "average",
   max = 7,
+  marks = [],
 }: {
   points: AveragePoint[]
-  height?: number
+  /** Pixels, or "100%" to fill a parent that has its own height. */
+  height?: number | "100%"
   metric?: "average" | "total"
   /** Top of the scale when metric is "total". */
   max?: number
+  marks?: ChartMark[]
 }) {
   const isTotal = metric === "total"
   return (
@@ -77,6 +89,17 @@ export function AverageChart({
             activeDot={{ r: 5, fill: "var(--primary)", stroke: "var(--card)", strokeWidth: 2 }}
             isAnimationActive={false}
           />
+          {marks
+            .filter((m) => m.active)
+            .map((m) => (
+              <ReferenceLine key={`line-${m.id}`} x={m.date} stroke={m.color} strokeDasharray="3 3" />
+            ))}
+          {/* Active mark is drawn last so it sits on top when two marks share a point */}
+          {[...marks]
+            .sort((a, b) => Number(a.active) - Number(b.active))
+            .map((m) => (
+              <ReferenceDot key={m.id} x={m.date} y={m.value} r={m.active ? 6 : 3.5} fill={m.color} stroke="var(--card)" strokeWidth={2} />
+            ))}
         </AreaChart>
       </ResponsiveContainer>
     </div>

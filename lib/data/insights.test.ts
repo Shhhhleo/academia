@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { averageTimeline, upcomingItems } from "./insights"
+import { averageTimeline, trendFigures, upcomingItems } from "./insights"
 
 const subj = (id: string, history: { date: string; grade: number }[]) => ({
   id,
@@ -32,6 +32,40 @@ describe("averageTimeline", () => {
 
   it("is empty with no history", () => {
     expect(averageTimeline([subj("a", [])])).toEqual([])
+  })
+})
+
+describe("trendFigures", () => {
+  const pts = [
+    { date: "2026-09-01", average: 6, total: 6, subjects: 1 },
+    { date: "2026-09-10", average: 5, total: 10, subjects: 2 },
+    { date: "2026-09-20", average: 4.5, total: 9, subjects: 2 },
+    { date: "2026-10-01", average: 5.5, total: 11, subjects: 2 },
+  ]
+
+  it("reads current, step, peak, lowest and change across the whole year for averages", () => {
+    const f = trendFigures(pts, "average")!
+    expect(f.current.date).toBe("2026-10-01")
+    expect(f.step).toBe(1)
+    expect(f.peak.date).toBe("2026-09-01")
+    expect(f.low.date).toBe("2026-09-20")
+    expect(f.start.date).toBe("2026-09-01")
+    expect(f.change).toBe(-0.5)
+  })
+
+  it("ignores the ramp-up for totals: lowest and change start once every subject counts", () => {
+    const f = trendFigures(pts, "total")!
+    expect(f.peak.date).toBe("2026-10-01")
+    expect(f.low.date).toBe("2026-09-20")
+    expect(f.start.date).toBe("2026-09-10")
+    expect(f.change).toBe(1)
+  })
+
+  it("handles a single point and an empty timeline", () => {
+    const one = trendFigures(pts.slice(0, 1), "average")!
+    expect(one.step).toBeNull()
+    expect(one.change).toBe(0)
+    expect(trendFigures([], "total")).toBeNull()
   })
 })
 
