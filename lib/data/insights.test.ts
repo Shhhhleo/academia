@@ -19,15 +19,15 @@ describe("averageTimeline", () => {
       subj("sci", [{ date: "2026-09-15", grade: 6 }]),
     ])
     expect(t).toEqual([
-      { date: "2026-09-01", average: 4, subjects: 1 },
-      { date: "2026-09-15", average: 5, subjects: 2 },
-      { date: "2026-10-01", average: 6, subjects: 2 },
+      { date: "2026-09-01", average: 4, total: 4, subjects: 1 },
+      { date: "2026-09-15", average: 5, total: 10, subjects: 2 },
+      { date: "2026-10-01", average: 6, total: 12, subjects: 2 },
     ])
   })
 
   it("merges same-day changes into one point", () => {
     const t = averageTimeline([subj("a", [{ date: "2026-09-01", grade: 5 }]), subj("b", [{ date: "2026-09-01", grade: 7 }])])
-    expect(t).toEqual([{ date: "2026-09-01", average: 6, subjects: 2 }])
+    expect(t).toEqual([{ date: "2026-09-01", average: 6, total: 12, subjects: 2 }])
   })
 
   it("is empty with no history", () => {

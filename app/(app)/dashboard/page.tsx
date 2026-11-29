@@ -4,14 +4,15 @@ import { addDays, differenceInCalendarDays, format, parseISO } from "date-fns"
 import { BookOpen, CalendarClock, Sigma, Target, TrendingUp } from "lucide-react"
 import { EmptyState } from "@/components/app/empty-state"
 import { PageHeader, Panel } from "@/components/app/page-header"
-import { AverageChart } from "@/components/charts/average-chart"
 import { ProgressRing } from "@/components/charts/progress-ring"
+import { DashboardWidgets, type DashboardWidget } from "@/components/dashboard/dashboard-widgets"
 import { RecentAssessments, UpcomingList } from "@/components/dashboard/lists"
 import { TargetBars } from "@/components/dashboard/target-bars"
 import { SubjectCard } from "@/components/subjects/subject-card"
 import { AddAssessmentButton } from "@/components/subjects/subject-actions"
 import { SubjectDialog } from "@/components/subjects/subject-dialog"
 import { Button } from "@/components/ui/button"
+import { GradeTrend } from "@/components/dashboard/grade-trend"
 import { averageTimeline, upcomingItems } from "@/lib/data/insights"
 import { getEvents, getGoals, getWorkspace } from "@/lib/data/queries"
 import { GOAL_STATUS_LABEL, goalProgress } from "@/lib/goals/progress"
@@ -56,6 +57,67 @@ export default async function DashboardPage() {
   const next = upcoming[0]
   const nextDays = next ? differenceInCalendarDays(parseISO(next.date), parseISO(today)) : null
 
+  // Optional widgets: all rendered here, the client component shows only the ones the user added.
+  const widgets: DashboardWidget[] = [
+    {
+      id: "subjects",
+      title: "Subjects",
+      description: "A card for each subject with its grade, trend and target.",
+      bare: true,
+      node: (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {subjects.map((s) => (
+            <SubjectCard key={s.id} subject={s} />
+          ))}
+        </div>
+      ),
+    },
+    {
+      id: "recent",
+      title: "Recent assessments",
+      description: "Your latest graded tasks and their results.",
+      action: <Link href="/assessments" className={widgetLink}>View all</Link>,
+      node: <RecentAssessments subjects={subjects} />,
+    },
+    {
+      id: "upcoming",
+      title: "Coming up",
+      description: "The next deadlines and calendar events.",
+      action: <Link href="/calendar" className={widgetLink}>Calendar</Link>,
+      node: <UpcomingList items={upcoming} today={today} />,
+    },
+    {
+      id: "goals",
+      title: "Goals",
+      description: "Progress on the targets you have set.",
+      action: <Link href="/goals" className={widgetLink}>Manage</Link>,
+      node:
+        goalRows.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            Set a target like “7 in Physics” or “38 points” on{" "}
+            <Link href="/goals" className="font-medium text-primary hover:underline">Goals &amp; Progress</Link>.
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {goalRows.slice(0, 4).map(({ g, p }) => (
+              <li key={g.id} className="flex items-center gap-3">
+                <ProgressRing value={p.ratio} size={44} stroke={5} label={g.title}>
+                  <span className="font-mono text-[11px] font-semibold tabular">{Math.round(p.ratio * 100)}</span>
+                </ProgressRing>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">{g.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {GOAL_STATUS_LABEL[p.status]}
+                    {g.deadline && ` · by ${format(parseISO(g.deadline), "d MMM")}`}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ),
+    },
+  ]
+
   return (
     <>
       <PageHeader
@@ -88,61 +150,18 @@ export default async function DashboardPage() {
       </section>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Panel title="Grade trend" description="Average of your latest grade in each subject, after every graded task." className="lg:col-span-2">
-          {timeline.length > 1 ? (
-            <AverageChart points={timeline} />
-          ) : (
-            <p className="py-16 text-center text-sm text-muted-foreground">Log a few graded tasks to see your trend line.</p>
-          )}
-        </Panel>
+        <GradeTrend points={timeline} maxPoints={subjects.length * 7} excludesCore={profile.programme === "DP"} className="lg:col-span-2" />
         <Panel title="Current vs target" description="Bar shows your grade; the tick marks your target." action={<Link href="/goals" className="text-xs font-medium text-primary hover:underline">Goals</Link>}>
           <TargetBars subjects={subjects} />
         </Panel>
       </div>
 
-      <h2 className="mt-10 mb-4 text-lg font-semibold">Subjects</h2>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {subjects.map((s) => (
-          <SubjectCard key={s.id} subject={s} />
-        ))}
-      </div>
-
-      <div className="mt-10 grid gap-4 lg:grid-cols-3">
-        <Panel title="Recent assessments" action={<Link href="/assessments" className="text-xs font-medium text-primary hover:underline">View all</Link>}>
-          <RecentAssessments subjects={subjects} />
-        </Panel>
-        <Panel title="Coming up" action={<Link href="/calendar" className="text-xs font-medium text-primary hover:underline">Calendar</Link>}>
-          <UpcomingList items={upcoming} today={today} />
-        </Panel>
-        <Panel title="Goals" action={<Link href="/goals" className="text-xs font-medium text-primary hover:underline">Manage</Link>}>
-          {goalRows.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              Set a target like “7 in Physics” or “38 points” on{" "}
-              <Link href="/goals" className="font-medium text-primary hover:underline">Goals &amp; Progress</Link>.
-            </p>
-          ) : (
-            <ul className="space-y-3">
-              {goalRows.slice(0, 4).map(({ g, p }) => (
-                <li key={g.id} className="flex items-center gap-3">
-                  <ProgressRing value={p.ratio} size={44} stroke={5} label={g.title}>
-                    <span className="font-mono text-[11px] font-semibold tabular">{Math.round(p.ratio * 100)}</span>
-                  </ProgressRing>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{g.title}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {GOAL_STATUS_LABEL[p.status]}
-                      {g.deadline && ` · by ${format(parseISO(g.deadline), "d MMM")}`}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
-      </div>
+      <DashboardWidgets widgets={widgets} />
     </>
   )
 }
+
+const widgetLink = "text-xs font-medium text-primary hover:underline"
 
 function Stat({
   icon: Icon,

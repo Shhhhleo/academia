@@ -33,7 +33,7 @@ export function TargetBars({ subjects }: { subjects: SubjectWithGrade[] }) {
                 role="img"
                 aria-label={`${s.name}: grade ${s.effectiveGrade ?? "not set"}, target ${s.target_grade ?? "not set"}`}
               >
-                <div className="h-full rounded-full" style={{ width: `${((s.effectiveGrade ?? 0) / 7) * 100}%`, backgroundColor: s.color }} />
+                <div className="anim-grow-x h-full rounded-full" style={{ width: `${((s.effectiveGrade ?? 0) / 7) * 100}%`, backgroundColor: s.color }} />
                 {s.target_grade != null && (
                   <span
                     className="absolute -top-1 h-4 w-0.5 rounded-full bg-foreground"

@@ -1,205 +1,293 @@
 "use client"
 
-import { useMemo, useOptimistic, useState, useTransition } from "react"
-import { format, parseISO } from "date-fns"
-import { CalendarDays, Flag, Loader2, Plus, Trash2 } from "lucide-react"
+import { useOptimistic, useRef, useState, useTransition } from "react"
+import Link from "next/link"
+import { ChevronRight, CircleCheckBig, ListTodo, Plus } from "lucide-react"
 import { toast } from "sonner"
+import { EmptyState } from "@/components/app/empty-state"
 import { useShell } from "@/components/app/shell-context"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { NativeSelect } from "@/components/ui/native-select"
 import { clearCompletedTodos, deleteTodo, saveTodo, setTodoDone } from "@/lib/data/planner-actions"
 import type { Todo } from "@/lib/data/types"
+import { addDays, localDay } from "@/lib/study/streak"
 import { cn } from "@/lib/utils"
+import { BUCKETS, bucketOf, byDue } from "./todo-buckets"
+import { LEAVE_HOLD_MS, TodoOptions, TodoRow, type TodoDraft } from "./todo-row"
 
-const PRIORITY = [
-  { v: 0, label: "Low", cls: "text-muted-foreground" },
-  { v: 1, label: "Normal", cls: "text-primary" },
-  { v: 2, label: "High", cls: "text-decline-text" },
-]
+type Patch =
+  | { type: "add" | "save"; todo: Todo }
+  | { type: "done"; id: string; at: string | null }
+  | { type: "remove"; id: string }
+  | { type: "clear" }
 
-type Group = { id: string; title: string; items: Todo[] }
+function applyPatch(state: Todo[], patch: Patch): Todo[] {
+  switch (patch.type) {
+    case "add":
+      return [...state, patch.todo]
+    case "save":
+      return state.map((t) => (t.id === patch.todo.id ? patch.todo : t))
+    case "done":
+      return state.map((t) => (t.id === patch.id ? { ...t, done_at: patch.at } : t))
+    case "remove":
+      return state.filter((t) => t.id !== patch.id)
+    case "clear":
+      return state.filter((t) => !t.done_at)
+  }
+}
+
+const BLANK: TodoDraft = { title: "", due: "", subjectId: "", priority: 1 }
+/** Hold, then the 220ms fold of `.collapsible`, plus a little slack. */
+const LEAVE_MS = LEAVE_HOLD_MS + 280
+const DONE_SHOWN = 50
 
 export function TodoBoard({ todos, today }: { todos: Todo[]; today: string }) {
-  const { subjects } = useShell()
-  const byId = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects])
-  const [optimistic, setOptimistic] = useOptimistic(todos, (state, patch: { id: string; done?: boolean; remove?: boolean }) =>
-    patch.remove
-      ? state.filter((t) => t.id !== patch.id)
-      : state.map((t) => (t.id === patch.id ? { ...t, done_at: patch.done ? new Date().toISOString() : null } : t)),
-  )
-  const [title, setTitle] = useState("")
-  const [due, setDue] = useState("")
-  const [subjectId, setSubjectId] = useState("")
-  const [priority, setPriority] = useState(1)
+  const { profile } = useShell()
+  const [optimistic, setOptimistic] = useOptimistic(todos, applyPatch)
+  const [draft, setDraft] = useState(BLANK)
+  const [expanded, setExpanded] = useState(false)
   const [showDone, setShowDone] = useState(false)
-  const [pending, start] = useTransition()
+  const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set())
+  const [, start] = useTransition()
+  const titleInput = useRef<HTMLInputElement>(null)
 
-  const open = optimistic.filter((t) => !t.done_at)
-  const done = optimistic.filter((t) => t.done_at)
-  const groups: Group[] = [
-    { id: "overdue", title: "Overdue", items: open.filter((t) => t.due_on && t.due_on < today) },
-    { id: "today", title: "Today", items: open.filter((t) => t.due_on === today) },
-    { id: "upcoming", title: "Upcoming", items: open.filter((t) => t.due_on && t.due_on > today) },
-    { id: "someday", title: "No date", items: open.filter((t) => !t.due_on) },
-  ].filter((g) => g.items.length > 0)
+  const finished = optimistic
+    .filter((t): t is Todo & { done_at: string } => t.done_at != null)
+    .sort((a, b) => b.done_at.localeCompare(a.done_at))
+  const done = finished.filter((t) => !leaving.has(t.id))
+  const waiting = optimistic.filter((t) => t.done_at == null)
+  // A task that was just ticked stays in its group until its row has folded away.
+  const listed = optimistic.filter((t) => t.done_at == null || leaving.has(t.id)).sort(byDue)
+  const groups = BUCKETS.map((b) => ({ ...b, items: listed.filter((t) => bucketOf(t.due_on, today) === b.id) })).filter((g) => g.items.length > 0)
+
+  const dueNow = waiting.filter((t) => t.due_on != null && t.due_on <= today).length
+  const overdue = waiting.filter((t) => t.due_on != null && t.due_on < today).length
+  let doneToday = 0
+  let doneWeek = 0
+  const weekStart = addDays(today, -6)
+  for (const t of finished) {
+    const day = localDay(new Date(t.done_at), profile.timezone)
+    if (day < weekStart) break // newest first, so everything after this is older
+    doneWeek++
+    if (day >= today) doneToday++
+  }
+  const planned = doneToday + dueNow
+  const hasItems = optimistic.length > 0
 
   const add = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!title.trim()) return
+    const title = draft.title.trim()
+    if (!title) return
+    const fields = { title, dueOn: draft.due || null, subjectId: draft.subjectId || null, priority: draft.priority }
+    const now = new Date().toISOString()
+    setDraft({ ...draft, title: "", due: "" })
+    titleInput.current?.focus()
     start(async () => {
-      const r = await saveTodo({ title, dueOn: due || null, subjectId: subjectId || null, priority })
-      if (!r.ok) return void toast.error(r.fieldErrors?.title ?? r.error)
-      setTitle("")
-      setDue("")
+      setOptimistic({
+        type: "add",
+        todo: { id: `tmp-${crypto.randomUUID()}`, user_id: profile.id, title, notes: null, due_on: fields.dueOn, subject_id: fields.subjectId, priority: fields.priority, done_at: null, created_at: now },
+      })
+      const r = await saveTodo(fields)
+      if (r.ok) return
+      toast.error(r.fieldErrors?.title ?? r.error)
+      setDraft((d) => (d.title ? d : { ...d, title })) // hand the text back so it is not lost
     })
   }
 
-  const toggle = (t: Todo) =>
+  const save = (next: Todo) =>
     start(async () => {
-      setOptimistic({ id: t.id, done: !t.done_at })
-      const r = await setTodoDone(t.id, !t.done_at)
+      setOptimistic({ type: "save", todo: next })
+      // notes are passed through: saveTodo would otherwise clear them
+      const r = await saveTodo({ id: next.id, title: next.title, notes: next.notes, dueOn: next.due_on, subjectId: next.subject_id, priority: next.priority })
+      if (!r.ok) toast.error(r.fieldErrors?.title ?? r.error)
+    })
+
+  const setDone = (t: Todo, isDone: boolean) =>
+    start(async () => {
+      setOptimistic({ type: "done", id: t.id, at: isDone ? new Date().toISOString() : null })
+      const r = await setTodoDone(t.id, isDone)
       if (!r.ok) toast.error(r.error)
-      else if (!t.done_at)
-        toast.success(`Done: ${t.title}`, {
-          action: { label: "Undo", onClick: () => start(async () => void (await setTodoDone(t.id, false))) },
-        })
+      else if (isDone) toast.success(`Done: ${t.title}`, { action: { label: "Undo", onClick: () => setDone(t, false) } })
+    })
+
+  const toggle = (t: Todo) => {
+    if (leaving.has(t.id)) return
+    if (t.done_at) return setDone(t, false)
+    setLeaving((s) => new Set(s).add(t.id))
+    window.setTimeout(() => {
+      // Keyboard focus would be lost with the row, so pass it to a neighbour first.
+      const row = document.getElementById(`todo-${t.id}`)
+      if (row?.contains(document.activeElement)) {
+        const neighbour = (row.nextElementSibling ?? row.previousElementSibling)?.querySelector<HTMLElement>("[role=checkbox]")
+        ;(neighbour ?? titleInput.current)?.focus()
+      }
+      setLeaving((s) => new Set([...s].filter((id) => id !== t.id)))
+    }, LEAVE_MS)
+    setDone(t, true)
+  }
+
+  const restore = (t: Todo) =>
+    start(async () => {
+      const r = await saveTodo({ title: t.title, notes: t.notes, dueOn: t.due_on, subjectId: t.subject_id, priority: t.priority })
+      if (!r.ok) return void toast.error(r.error)
+      if (t.done_at) await setTodoDone(r.id, true)
     })
 
   const remove = (t: Todo) =>
     start(async () => {
-      setOptimistic({ id: t.id, remove: true })
+      setOptimistic({ type: "remove", id: t.id })
       const r = await deleteTodo(t.id)
+      if (!r.ok) return void toast.error(r.error)
+      toast(`Deleted: ${t.title}`, { action: { label: "Undo", onClick: () => restore(t) } })
+    })
+
+  const clear = () =>
+    start(async () => {
+      setOptimistic({ type: "clear" })
+      const r = await clearCompletedTodos()
       if (!r.ok) toast.error(r.error)
     })
 
-  const row = (t: Todo) => {
-    const s = t.subject_id ? byId.get(t.subject_id) : undefined
-    const p = PRIORITY[t.priority] ?? PRIORITY[1]
-    const overdue = !t.done_at && t.due_on && t.due_on < today
-    return (
-      <li key={t.id} className="group flex items-center gap-3 px-4 py-3">
-        <input
-          type="checkbox"
-          checked={Boolean(t.done_at)}
-          onChange={() => toggle(t)}
-          aria-label={`Mark “${t.title}” ${t.done_at ? "not done" : "done"}`}
-          className="size-5 shrink-0 cursor-pointer rounded accent-[var(--primary)]"
-        />
-        <div className="min-w-0 flex-1">
-          <p className={cn("truncate text-sm font-medium", t.done_at && "text-muted-foreground line-through")}>{t.title}</p>
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-            {t.due_on && (
-              <span className={cn("inline-flex items-center gap-1", overdue && "font-medium text-decline-text")}>
-                <CalendarDays className="size-3" aria-hidden="true" />
-                {t.due_on === today ? "Today" : format(parseISO(t.due_on), "EEE d MMM")}
-              </span>
-            )}
-            {s && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-1.5 rounded-full" style={{ backgroundColor: s.color }} aria-hidden="true" />
-                {s.name}
-              </span>
-            )}
-            {t.priority !== 1 && (
-              <span className={cn("inline-flex items-center gap-1", p.cls)}>
-                <Flag className="size-3" aria-hidden="true" /> {p.label}
-              </span>
-            )}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => remove(t)}
-          className="grid size-8 place-items-center rounded-md text-muted-foreground opacity-60 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-          aria-label={`Delete “${t.title}”`}
-        >
-          <Trash2 className="size-3.5" aria-hidden="true" />
-        </button>
-      </li>
-    )
-  }
+  const row = (t: Todo) => <TodoRow key={t.id} todo={t} today={today} leaving={leaving.has(t.id)} onToggle={toggle} onSave={save} onDelete={remove} />
 
   return (
-    <div className="space-y-6">
-      <form onSubmit={add} className="rounded-[var(--radius-card)] border bg-card p-4 shadow-card">
-        <label htmlFor="todo-title" className="sr-only">
-          New task
-        </label>
-        <div className="flex gap-2">
-          <Input id="todo-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Add a task, e.g. Finish chemistry lab write-up" maxLength={200} size="lg" leftIcon={<Plus />} />
-          <Button type="submit" size="lg" className="h-10 px-4" disabled={pending || !title.trim()}>
-            {pending ? <Loader2 className="animate-spin" aria-hidden="true" /> : "Add"}
+    <div className="flex flex-col gap-5 lg:grid lg:grid-cols-3 lg:grid-rows-[auto_1fr] lg:items-start lg:gap-6">
+      <form
+        onSubmit={add}
+        onFocus={() => setExpanded(true)}
+        className={cn(
+          "order-1 rounded-[var(--radius-card)] border bg-card shadow-card transition-[border-color,box-shadow] duration-150 has-[#todo-title:focus-visible]:border-ring has-[#todo-title:focus-visible]:ring-2 has-[#todo-title:focus-visible]:ring-ring/25 lg:col-start-1 lg:row-start-1",
+          hasItems ? "lg:col-span-2" : "lg:col-span-3",
+        )}
+      >
+        <div className="flex items-center gap-2 py-2 pr-2 pl-4">
+          <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <label htmlFor="todo-title" className="sr-only">
+            New task
+          </label>
+          <input
+            id="todo-title"
+            ref={titleInput}
+            value={draft.title}
+            onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+            placeholder="Add a task and press Enter"
+            maxLength={200}
+            autoComplete="off"
+            enterKeyHint="done"
+            className="h-10 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground sm:text-sm"
+          />
+          <Button type="submit" size="lg" className="h-9 px-4" disabled={!draft.title.trim()}>
+            Add
           </Button>
         </div>
-        <div className="mt-3 grid gap-2 sm:grid-cols-3">
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Due
-            <Input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-          </label>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Subject
-            <NativeSelect value={subjectId} onChange={(e) => setSubjectId(e.target.value)}>
-              <option value="">None</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </NativeSelect>
-          </label>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Priority
-            <NativeSelect value={priority} onChange={(e) => setPriority(Number(e.target.value))}>
-              {PRIORITY.map((p) => (
-                <option key={p.v} value={p.v}>
-                  {p.label}
-                </option>
-              ))}
-            </NativeSelect>
-          </label>
+        {/* Opens on first focus and stays open, so the list below never jumps while you aim at it. */}
+        <div className="collapsible" data-open={expanded} inert={!expanded}>
+          <div>
+            <div className="border-t px-4 py-3">
+              <TodoOptions value={draft} onChange={(patch) => setDraft({ ...draft, ...patch })} today={today} />
+            </div>
+          </div>
         </div>
       </form>
 
-      {groups.length === 0 ? (
-        <p className="rounded-[var(--radius-card)] border border-dashed py-12 text-center text-sm text-muted-foreground" role="status">
-          {done.length ? "All done. Nice work." : "Nothing to do yet. Add your first task above."}
-        </p>
-      ) : (
-        groups.map((g) => (
-          <section key={g.id} aria-labelledby={`todo-${g.id}`}>
-            <h2 id={`todo-${g.id}`} className={cn("mb-2 text-sm font-semibold", g.id === "overdue" && "text-decline-text")}>
-              {g.title} <span className="font-mono font-normal text-muted-foreground tabular">{g.items.length}</span>
-            </h2>
-            <ul className="divide-y rounded-[var(--radius-card)] border bg-card shadow-card">{g.items.map(row)}</ul>
+      {/* One column on small screens (summary above the list, Done below it); a side rail from lg up. */}
+      <div className="contents lg:col-start-3 lg:row-span-2 lg:row-start-1 lg:block lg:space-y-4">
+        {hasItems && (
+          <section aria-label="Progress" className="order-2 rounded-[var(--radius-card)] border bg-card p-4 shadow-card">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="text-sm font-medium">
+                <span className="font-mono tabular">{doneToday}</span> done today
+              </p>
+              <p className="text-xs text-muted-foreground">{dueNow ? `${dueNow} still due` : "Nothing due today"}</p>
+            </div>
+            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+              <div
+                className={cn("h-full rounded-full transition-[width,background-color] duration-300 ease-out", planned > 0 && dueNow === 0 ? "bg-success" : "bg-primary")}
+                style={{ width: `${planned ? Math.round((doneToday / planned) * 100) : 0}%` }}
+              />
+            </div>
+            <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+              <Stat label="Open" value={waiting.length} />
+              {overdue > 0 && <Stat label="Overdue" value={overdue} className="text-decline-text" />}
+              <Stat label="Done in 7 days" value={doneWeek} />
+            </dl>
           </section>
-        ))
-      )}
+        )}
 
-      {done.length > 0 && (
-        <section aria-labelledby="todo-done">
-          <div className="mb-2 flex items-center justify-between">
-            <button type="button" id="todo-done" onClick={() => setShowDone((v) => !v)} aria-expanded={showDone} className="text-sm font-semibold text-muted-foreground hover:text-foreground">
-              Completed <span className="font-mono font-normal tabular">{done.length}</span> {showDone ? "▾" : "▸"}
-            </button>
-            {showDone && (
+        {done.length > 0 && (
+          <section aria-label="Done" className="order-4 rounded-[var(--radius-card)] border bg-card shadow-card">
+            <h2 className="text-sm font-semibold">
               <button
                 type="button"
-                onClick={() =>
-                  start(async () => {
-                    const r = await clearCompletedTodos()
-                    if (!r.ok) toast.error(r.error)
-                  })
-                }
-                className="text-xs font-medium text-muted-foreground hover:text-foreground"
+                aria-expanded={showDone}
+                aria-controls="todo-done"
+                onClick={() => setShowDone((v) => !v)}
+                className="flex w-full items-center gap-2 rounded-[var(--radius-card)] px-4 py-3 text-left hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
-                Clear completed
+                <ChevronRight className={cn("size-4 text-muted-foreground transition-transform duration-200", showDone && "rotate-90")} aria-hidden="true" />
+                Done
+                {/* keyed so the count pops when a finished task lands here */}
+                <span key={done.length} className="anim-pop inline-block font-mono text-xs font-normal tabular text-muted-foreground">
+                  {done.length}
+                </span>
               </button>
-            )}
+            </h2>
+            <div id="todo-done" className="collapsible" data-open={showDone} inert={!showDone}>
+              <div>
+                <ul role="list" className="border-t p-2">
+                  {done.slice(0, DONE_SHOWN).map(row)}
+                </ul>
+                <div className="flex items-center justify-between gap-3 border-t py-1.5 pr-2 pl-4 text-xs text-muted-foreground">
+                  <span>{done.length > DONE_SHOWN ? `Showing the latest ${DONE_SHOWN}` : "Untick a task to reopen it"}</span>
+                  <Button type="button" variant="ghost" size="sm" onClick={clear}>
+                    Clear done
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
+
+      <div className={cn("order-3 lg:col-start-1 lg:row-start-2", hasItems ? "lg:col-span-2" : "lg:col-span-3")}>
+        {groups.length > 0 ? (
+          <div className="rounded-[var(--radius-card)] border bg-card shadow-card">
+            {groups.map((g) => (
+              <section key={g.id} aria-labelledby={`todo-group-${g.id}`} className="border-t px-2 pt-3 pb-2 first:border-t-0">
+                <h2 id={`todo-group-${g.id}`} className={cn("flex items-baseline gap-2 px-2 pb-1 text-sm font-semibold", g.id === "overdue" && "text-decline-text")}>
+                  {g.title}
+                  <span className="font-mono text-xs font-normal tabular text-muted-foreground">{g.items.length}</span>
+                </h2>
+                <ul role="list">{g.items.map(row)}</ul>
+              </section>
+            ))}
           </div>
-          {showDone && <ul className="divide-y rounded-[var(--radius-card)] border bg-card opacity-80">{done.map(row)}</ul>}
-        </section>
-      )}
+        ) : hasItems ? (
+          <EmptyState icon={CircleCheckBig} title="All done" description="Nothing left on your list. Add the next task when it comes up." />
+        ) : (
+          <EmptyState
+            icon={ListTodo}
+            title="Nothing on your list yet"
+            description={
+              <>
+                Add homework, revision or a form to hand in. Give a task a due date and it shows up in your{" "}
+                <Link href="/brief" className="font-medium text-primary hover:underline">
+                  Daily Brief
+                </Link>{" "}
+                on the day.
+              </>
+            }
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Stat({ label, value, className }: { label: string; value: number; className?: string }) {
+  return (
+    <div className="flex items-baseline gap-1.5">
+      <dt>{label}</dt>
+      <dd className={cn("font-mono font-medium tabular text-foreground", className)}>{value}</dd>
     </div>
   )
 }

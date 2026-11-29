@@ -1,21 +1,25 @@
 import type { Metadata } from "next"
 import { format, parseISO } from "date-fns"
-import { CircleCheck, Flame, Hourglass } from "lucide-react"
+import { CircleCheck, Timer } from "lucide-react"
+import { EmptyState } from "@/components/app/empty-state"
 import { PageHeader, Panel } from "@/components/app/page-header"
-import { ProgressRing } from "@/components/charts/progress-ring"
 import { Stopwatch } from "@/components/study/stopwatch"
-import { DeleteSessionButton, LogSessionForm, StudyGoalForm } from "@/components/study/study-forms"
+import { DeleteSessionButton } from "@/components/study/study-forms"
 import { WeeklyStudyChart } from "@/components/study/weekly-chart"
 import { getStudySessions, getWorkspace } from "@/lib/data/queries"
-import { computeStreak, dailyTotals, formatMinutes, localDay, weekSummary } from "@/lib/study/streak"
+import type { StudySession } from "@/lib/data/types"
+import { addDays, computeStreak, dailyTotals, formatMinutes, localDay, weekSummary } from "@/lib/study/streak"
 import { cn } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Study Log" }
 
+const RECENT = 15
+
 export default async function StudyPage() {
   const [ws, sessions] = await Promise.all([getWorkspace(), getStudySessions()])
   const { profile, subjects } = ws
-  const today = localDay(new Date(), profile.timezone)
+  const now = new Date()
+  const today = localDay(now, profile.timezone)
   const totals = dailyTotals(sessions)
   const goal = profile.daily_study_goal_minutes
   const streak = computeStreak(totals, goal, today)
@@ -28,126 +32,102 @@ export default async function StudyPage() {
   const subjectRows = [...bySubject.entries()].sort((a, b) => b[1] - a[1])
   const maxSubject = Math.max(1, ...subjectRows.map(([, m]) => m))
 
-  const StreakIcon = streak.metToday ? CircleCheck : streak.atRisk ? Hourglass : Flame
-  const streakNote = streak.metToday
-    ? "Today’s goal is done. See you tomorrow."
-    : streak.atRisk
-      ? `Study ${formatMinutes(goal - streak.todayMinutes)} more today to keep it alive.`
-      : `Study ${formatMinutes(goal)} today to start a streak.`
+  // Sessions arrive newest day first, so consecutive rows from the same day form a group.
+  const days: { day: string; items: StudySession[] }[] = []
+  for (const s of sessions.slice(0, RECENT)) {
+    const last = days[days.length - 1]
+    if (last?.day === s.studied_on) last.items.push(s)
+    else days.push({ day: s.studied_on, items: [s] })
+  }
+  const dayLabel = (d: string) => (d === today ? "Today" : d === addDays(today, -1) ? "Yesterday" : format(parseISO(d), "EEE d MMM"))
 
   return (
     <>
-      <PageHeader title="Study Log" description="Time your study, log it by subject, and keep your streak going by hitting your daily goal." />
+      <PageHeader title="Study Log" description="Time a session, log it by subject, and hit your daily goal to keep your streak." />
 
-      <section aria-label="Study summary" className="mb-6 grid gap-4 md:grid-cols-3">
-        <div
-          className={cn(
-            "relative overflow-hidden rounded-[var(--radius-card)] border p-5 shadow-card",
-            streak.current > 0 ? "border-warning/40 bg-[linear-gradient(135deg,color-mix(in_oklab,var(--warning)_14%,var(--card)),var(--card)_60%)]" : "bg-card",
-          )}
-        >
-          <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            <Flame className={cn("size-4", streak.current > 0 ? "text-warning" : "text-muted-foreground")} aria-hidden="true" /> Study streak
-          </p>
-          <p className="mt-2 font-mono text-4xl font-semibold tracking-tight tabular">
-            {streak.current}
-            <span className="ml-1.5 font-sans text-base font-medium text-muted-foreground">day{streak.current === 1 ? "" : "s"}</span>
-          </p>
-          <p className={cn("mt-1 flex items-center gap-1.5 text-xs", streak.atRisk ? "font-medium text-warning-text" : "text-muted-foreground")}>
-            <StreakIcon className="size-3.5 shrink-0" aria-hidden="true" /> {streakNote}
-          </p>
-          <p className="mt-3 text-xs text-muted-foreground">
-            Best: <span className="font-mono tabular text-foreground">{streak.best}</span> days
-          </p>
-        </div>
+      <Stopwatch today={today} goal={goal} weeklyGoal={profile.weekly_study_goal_minutes} weekMinutes={week.total} streak={streak} />
 
-        <div className="flex items-center gap-4 rounded-[var(--radius-card)] border bg-card p-5 shadow-card">
-          <ProgressRing value={streak.todayMinutes / goal} size={84} stroke={8} color={streak.metToday ? "var(--success)" : "var(--primary)"} label="Today's study goal">
-            <span className="font-mono text-sm font-semibold tabular">{Math.min(100, Math.round((streak.todayMinutes / goal) * 100))}%</span>
-          </ProgressRing>
-          <div>
-            <p className="text-xs font-medium text-muted-foreground">Today</p>
-            <p className="font-mono text-2xl font-semibold tabular">{formatMinutes(streak.todayMinutes)}</p>
-            <p className="text-xs text-muted-foreground">of your {formatMinutes(goal)} daily goal</p>
+      {sessions.length === 0 ? (
+        <EmptyState
+          icon={Timer}
+          title="No sessions yet"
+          description={`Start the timer when you sit down and log it when you finish. Reach ${formatMinutes(goal)} in a day and your streak begins.`}
+        />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-5 lg:items-start">
+          <div className="grid min-w-0 gap-4 lg:col-span-3">
+            <WeeklyStudyChart days={week.days} goal={goal} />
+            <Panel title="By subject this week">
+              {subjectRows.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">No study logged this week yet.</p>
+              ) : (
+                <ul className="space-y-3">
+                  {subjectRows.map(([id, minutes]) => {
+                    const s = byId.get(id)
+                    return (
+                      <li key={id || "general"} className="grid grid-cols-[minmax(6rem,9rem)_1fr_3.5rem] items-center gap-3 text-sm">
+                        <span className="truncate">{s?.name ?? "General study"}</span>
+                        <div className="h-2.5 rounded-full bg-muted" aria-hidden="true">
+                          <div
+                            className="anim-grow-x h-full rounded-full"
+                            style={{ width: `${(minutes / maxSubject) * 100}%`, backgroundColor: s?.color ?? "var(--muted-foreground)" }}
+                          />
+                        </div>
+                        <span className="text-right font-mono text-xs tabular">{formatMinutes(minutes)}</span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </Panel>
           </div>
-        </div>
 
-        <div className="rounded-[var(--radius-card)] border bg-card p-5 shadow-card">
-          <p className="text-xs font-medium text-muted-foreground">This week</p>
-          <p className="mt-2 font-mono text-2xl font-semibold tabular">
-            {formatMinutes(week.total)}
-            {profile.weekly_study_goal_minutes > 0 && <span className="text-sm font-medium text-muted-foreground"> / {formatMinutes(profile.weekly_study_goal_minutes)}</span>}
-          </p>
-          {profile.weekly_study_goal_minutes > 0 && (
-            <div className="mt-3 h-2 rounded-full bg-muted" role="meter" aria-label="Weekly study goal" aria-valuemin={0} aria-valuemax={profile.weekly_study_goal_minutes} aria-valuenow={week.total}>
-              <div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(100, (week.total / profile.weekly_study_goal_minutes) * 100)}%` }} />
-            </div>
-          )}
-          <p className="mt-2 text-xs text-muted-foreground">{week.days.filter((d) => d.minutes >= goal).length} of 7 days hit your daily goal</p>
-        </div>
-      </section>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Stopwatch />
-        <LogSessionForm today={today} />
-      </div>
-
-      <div className="mt-4 grid gap-4 lg:grid-cols-5">
-        <div className="lg:col-span-3">
-          <WeeklyStudyChart days={week.days} goal={goal} />
-        </div>
-        <Panel title="By subject this week" className="lg:col-span-2">
-          {subjectRows.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">No study logged this week yet.</p>
-          ) : (
-            <ul className="space-y-3">
-              {subjectRows.map(([id, minutes]) => {
-                const s = byId.get(id)
+          <Panel title="Recent sessions" description={sessions.length > RECENT ? `Your latest ${RECENT}.` : undefined} className="min-w-0 lg:col-span-2">
+            <div className="space-y-5">
+              {days.map(({ day, items }) => {
+                const total = totals.get(day) ?? 0
+                const met = total >= goal
                 return (
-                  <li key={id || "general"} className="grid grid-cols-[minmax(6rem,9rem)_1fr_3.5rem] items-center gap-3 text-sm">
-                    <span className="truncate">{s?.name ?? "General study"}</span>
-                    <div className="h-2.5 rounded-full bg-muted" aria-hidden="true">
-                      <div className="h-full rounded-full" style={{ width: `${(minutes / maxSubject) * 100}%`, backgroundColor: s?.color ?? "var(--muted-foreground)" }} />
+                  <section key={day} aria-labelledby={`sessions-${day}`}>
+                    <div className="flex items-center justify-between gap-3 border-b pb-1.5 text-xs text-muted-foreground">
+                      <h3 id={`sessions-${day}`} className="font-sans font-medium tracking-normal">
+                        {dayLabel(day)}
+                      </h3>
+                      <p className="flex items-center gap-1.5">
+                        {met && <CircleCheck className="size-3.5 text-success" aria-hidden="true" />}
+                        <span className="font-mono tabular">{formatMinutes(total)}</span>
+                        {met && <span className="sr-only">, goal met</span>}
+                      </p>
                     </div>
-                    <span className="text-right font-mono text-xs tabular">{formatMinutes(minutes)}</span>
-                  </li>
+                    <ul className="divide-y">
+                      {items.map((s) => {
+                        const name = (s.subject_id ? byId.get(s.subject_id)?.name : undefined) ?? "General study"
+                        const color = (s.subject_id ? byId.get(s.subject_id)?.color : undefined) ?? "var(--muted-foreground)"
+                        // A session logged a moment ago settles in instead of popping into the list.
+                        const fresh = now.getTime() - Date.parse(s.created_at) < 20_000
+                        return (
+                          <li key={s.id} className={cn("flex items-center gap-3 py-[calc(var(--row-pad)-0.25rem)]", fresh && "anim-in")}>
+                            <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm font-medium">{name}</span>
+                              {s.note && <span className="block truncate text-xs text-muted-foreground">{s.note}</span>}
+                            </span>
+                            <span className="font-mono text-sm tabular">{formatMinutes(s.minutes)}</span>
+                            <DeleteSessionButton
+                              session={{ id: s.id, subject_id: s.subject_id, studied_on: s.studied_on, minutes: s.minutes, note: s.note, started_at: s.started_at }}
+                              label={`Delete session: ${name}, ${formatMinutes(s.minutes)}, ${dayLabel(day)}`}
+                            />
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </section>
                 )
               })}
-            </ul>
-          )}
-        </Panel>
-      </div>
-
-      <div className="mt-4 grid gap-4 lg:grid-cols-5">
-        <Panel title="Recent sessions" className="lg:col-span-3">
-          {sessions.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">Your logged sessions will appear here.</p>
-          ) : (
-            <ul className="-my-2 divide-y">
-              {sessions.slice(0, 15).map((s) => {
-                const subj = s.subject_id ? byId.get(s.subject_id) : undefined
-                return (
-                  <li key={s.id} className="flex items-center gap-3 py-2.5">
-                    <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: subj?.color ?? "var(--muted-foreground)" }} aria-hidden="true" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{subj?.name ?? "General study"}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
-                        {format(parseISO(s.studied_on), "EEE d MMM")}
-                        {s.note && ` · ${s.note}`}
-                      </span>
-                    </span>
-                    <span className="font-mono text-sm tabular">{formatMinutes(s.minutes)}</span>
-                    <DeleteSessionButton id={s.id} />
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </Panel>
-        <Panel title="Study goals" description="Your daily goal powers the streak, like a Snapchat streak for studying." className="lg:col-span-2">
-          <StudyGoalForm daily={goal} weekly={profile.weekly_study_goal_minutes} />
-        </Panel>
-      </div>
+            </div>
+          </Panel>
+        </div>
+      )}
     </>
   )
 }

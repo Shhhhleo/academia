@@ -40,7 +40,8 @@ export function ProgressRing({
           strokeLinecap="round"
           strokeDasharray={c}
           strokeDashoffset={c * (1 - v)}
-          className="transition-[stroke-dashoffset] duration-700 ease-out"
+          style={{ "--ring-c": c } as React.CSSProperties}
+          className="anim-ring transition-[stroke-dashoffset] duration-700 ease-out"
         />
       </svg>
       <span className="absolute inset-0 grid place-items-center">{children}</span>

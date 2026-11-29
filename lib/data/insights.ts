@@ -26,9 +26,11 @@ export function averageTimeline(subjects: Pick<SubjectLike, "id" | "history">[])
     const latest = subjects
       .map((s) => s.history.filter((h) => h.date <= date).at(-1)?.grade)
       .filter((g): g is number => g != null)
+    const total = latest.reduce((a, b) => a + b, 0)
     return {
       date,
-      average: Math.round((latest.reduce((a, b) => a + b, 0) / latest.length) * 100) / 100,
+      average: Math.round((total / latest.length) * 100) / 100,
+      total,
       subjects: latest.length,
     }
   })
