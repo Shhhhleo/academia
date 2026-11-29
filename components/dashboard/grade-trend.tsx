@@ -29,8 +29,10 @@ export function GradeTrend({
 }) {
   const [metric, setMetric] = useState<Metric>("average")
   const current = points.at(-1)
-  const peakAverage = peakOf(points, "average")
-  const peakTotal = peakOf(points, "total")
+  const peak = peakOf(points, metric)
+  const isTotal = metric === "total"
+  const unit = isTotal ? `/${maxPoints}` : "/7"
+  const show = (p: AveragePoint) => (isTotal ? p.total : p.average.toFixed(2))
   const description =
     metric === "average"
       ? "Average of your latest grade in each subject, after every graded task."
@@ -68,11 +70,9 @@ export function GradeTrend({
         <p className="py-16 text-center text-sm text-muted-foreground">Log a few graded tasks to see your trend line.</p>
       )}
       {current && (
-        <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 border-t pt-4 sm:grid-cols-4">
-          <Figure label="Current average" value={current.average.toFixed(2)} unit="/7" />
-          <Figure label="Peak average" value={peakAverage.average.toFixed(2)} unit="/7" note={peakNote(peakAverage, peakAverage.average === current.average)} />
-          <Figure label="Current points" value={current.total} unit={`/${maxPoints}`} />
-          <Figure label="Peak points" value={peakTotal.total} unit={`/${maxPoints}`} note={peakNote(peakTotal, peakTotal.total === current.total)} />
+        <dl key={metric} className="anim-fade mt-4 grid grid-cols-2 gap-x-6 border-t pt-4 sm:flex sm:gap-x-12">
+          <Figure label={isTotal ? "Current points" : "Current average"} value={show(current)} unit={unit} />
+          <Figure label={isTotal ? "Peak points" : "Peak average"} value={show(peak)} unit={unit} note={peakNote(peak, peak[metric] === current[metric])} />
         </dl>
       )}
     </Panel>
