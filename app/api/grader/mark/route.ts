@@ -21,6 +21,6 @@ export async function POST(request: NextRequest) {
 
   const result = await markHosted(parsed.data, key)
   const headers = { "Cache-Control": "no-store" }
-  if (result.ok) return NextResponse.json({ marks: result.marks }, { headers })
+  if (result.ok) return NextResponse.json({ marks: result.marks, steps: result.steps, imagesUnread: result.imagesUnread }, { headers })
   return NextResponse.json({ reason: result.reason, retryAfter: result.retryAfter }, { status: result.reason === "busy" ? 429 : 502, headers })
 }

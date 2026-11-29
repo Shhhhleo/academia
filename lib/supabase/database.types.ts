@@ -31,6 +31,24 @@ export type Database = {
         }
         Relationships: []
       }
+      feature_visits: {
+        Row: {
+          day: string
+          feature: string
+          user_id: string
+        }
+        Insert: {
+          day?: string
+          feature: string
+          user_id?: string
+        }
+        Update: {
+          day?: string
+          feature?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       reminders: {
         Row: {
           created_at: string

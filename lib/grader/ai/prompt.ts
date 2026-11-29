@@ -9,10 +9,14 @@ export interface MarkInput {
   /** The criteria the AI can mark, each with what it asks for (its strands). */
   criteria: { id: string; name: string; max: number; asks: string[] }[]
   text: string
+  /** Pictures pasted under the task (a task sheet, a stimulus, a diagram), as data URLs. Read by the hosted marker only. */
+  taskImages?: string[]
+  /** The work has a part per criterion (a portfolio, design folder or project report), so a criterion can be not started. Hosted marker only. */
+  sections?: boolean
 }
 
 // shortcut: a 4 GB graphics card holds about 2,400 words of work beside the model; longer work is read from both ends. Raise when models that list fewer scores per token are published.
-const MAX_WORDS = 2400
+export const MAX_WORDS = 2400
 const HEAD_WORDS = 1800
 
 /** The work as the model reads it, and whether the middle was cut out. */

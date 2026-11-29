@@ -4,7 +4,7 @@ import { narrativeStrong, narrativeWeak } from "../fixtures"
 import { gradeTask } from "../score"
 import { chunkText, cosine, coverageFromMatch } from "./meaning"
 import { cachePath, folderCache } from "./folder"
-import { buildHostedMessages, HOSTED_MODEL, markHosted, markRequest, readHostedAnswer } from "./hosted"
+import { buildHostedMessages, HOSTED_MODEL, markHosted, markRequest, readHostedAnswer, VISION_MODEL, workForHosted } from "./hosted"
 import { buildMarkMessages, MARK_PREFILL, parseMark, workForMarking } from "./prompt"
 
 const req = (o: Record<string, string>) =>
@@ -203,8 +203,11 @@ describe("hosted marking (no download)", () => {
 
   it("reads a mark per criterion, scaled to its maximum and kept inside the scale", () => {
     expect(readHostedAnswer(JSON.stringify(answer), input.criteria)).toEqual({
-      A: { score: 5, why: "Explains the movement but the critique is thin.", improve: "Link each feature to its effect." },
-      B: { score: 10, why: "Clear order.", improve: "Add headings." }, // 11 is capped at 8 of 8, which is 10 of 10
+      marks: {
+        A: { score: 5, why: "Explains the movement but the critique is thin.", improve: "Link each feature to its effect." },
+        B: { score: 10, why: "Clear order.", improve: "Add headings." }, // 11 is capped at 8 of 8, which is 10 of 10
+      },
+      steps: [],
     })
     expect(readHostedAnswer("not json", input.criteria)).toBeNull()
     expect(readHostedAnswer(JSON.stringify({ criteria: [{ id: "Z", why: "", improve: "", mark: 3 }] }), input.criteria)).toBeNull()
@@ -228,7 +231,97 @@ describe("hosted marking (no download)", () => {
 
   it('reads a mark labelled "Criterion A" as Criterion A', () => {
     const labelled = { criteria: [{ id: "Criterion A", why: "Thin critique.", improve: "Analyse one work.", mark: 4 }] }
-    expect(readHostedAnswer(JSON.stringify(labelled), input.criteria)).toEqual({ A: { score: 4, why: "Thin critique.", improve: "Analyse one work." } })
+    expect(readHostedAnswer(JSON.stringify(labelled), input.criteria)).toEqual({ marks: { A: { score: 4, why: "Thin critique.", improve: "Analyse one work." } }, steps: [] })
+  })
+
+  it('reads a "none" section as not started, with 0 whatever mark the model wrote', () => {
+    const body = { criteria: [{ id: "A", section: "Criterion A", why: "Fine.", improve: "More.", mark: 6 }, { id: "B", section: "None", why: "Nothing covers it.", improve: "Write the plan first.", mark: 3 }] }
+    expect(readHostedAnswer(JSON.stringify(body), input.criteria)?.marks).toEqual({
+      A: { score: 6, why: "Fine.", improve: "More." },
+      B: { score: 0, why: "Nothing covers it.", improve: "Write the plan first.", notStarted: true },
+    })
+  })
+
+  it("reads the steps in order, normalising the criterion, dropping empty ones and keeping five", () => {
+    const step = (criterion: string, action: string) => ({ criterion, action })
+    const steps = [step("Criterion B", " Add headings. "), step("A", "  "), step("A", "two"), step("A", "three"), step("B", "four"), step("A", "five"), step("B", "six")]
+    expect(readHostedAnswer(JSON.stringify({ ...answer, steps }), input.criteria)?.steps).toEqual([step("B", "Add headings."), step("A", "two"), step("A", "three"), step("B", "four"), step("A", "five")])
+  })
+
+  it("still returns the marks when the answer has no steps", () => {
+    const read = readHostedAnswer(JSON.stringify(answer), input.criteria)
+    expect(read?.steps).toEqual([])
+    expect(read?.marks.A.score).toBe(5)
+  })
+
+  it("asks for a section per criterion and an ordered list of steps", async () => {
+    let body: { max_completion_tokens: number; response_format: { json_schema: { schema: { required: string[]; properties: { criteria: { items: { required: string[]; properties: Record<string, unknown> } }; steps: { items: { properties: { criterion: { enum: string[] } } } } } } } } } | undefined
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body))
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }))
+    }) as unknown as typeof fetch
+    await markHosted({ ...input, sections: true }, "k", fetcher)
+    const schema = body!.response_format.json_schema.schema
+    expect(schema.required).toEqual(["criteria", "steps"])
+    expect(Object.keys(schema.properties.criteria.items.properties)).toEqual(["id", "section", "why", "improve", "mark"])
+    expect(schema.properties.criteria.items.required).toEqual(["id", "section", "why", "improve", "mark"])
+    expect(schema.properties.steps.items.properties.criterion.enum).toEqual(["A", "B"])
+    expect(body!.max_completion_tokens).toBe(2000)
+  })
+
+  it("asks which part covers a criterion only for work written in sections", () => {
+    expect(buildHostedMessages({ ...input, sections: true })[1].content).toContain('"none" if no part of the work was written for it')
+    expect(buildHostedMessages(input)[1].content).not.toContain('"none"')
+  })
+
+  it("an essay's answer can't come back as not started: its schema has no section", async () => {
+    let body: { response_format: { json_schema: { schema: { properties: { criteria: { items: { required: string[] } } } } } } } | undefined
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body))
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }))
+    }) as unknown as typeof fetch
+    await markHosted(input, "k", fetcher)
+    expect(body!.response_format.json_schema.schema.properties.criteria.items.required).toEqual(["id", "why", "improve", "mark"])
+  })
+
+  it("cuts long work section by section, so no criterion's section is dropped", () => {
+    expect(workForHosted("  short work ")).toEqual({ work: "short work", cut: false })
+    const section = (id: string) => `Criterion ${id}\n${Array.from({ length: 1000 }, (_, i) => `${id.toLowerCase()}${i}`).join(" ")}`
+    const { work, cut } = workForHosted(["A", "B", "C", "D"].map(section).join("\n\n"))
+    expect(cut).toBe(true)
+    for (const id of ["A", "B", "C", "D"]) expect(work).toContain(`Criterion ${id} ${id.toLowerCase()}0 `)
+    expect(work.split(/\s+/).length).toBeLessThanOrEqual(2400 + 8)
+    expect(work).not.toContain("d999")
+    const plain = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(" ")
+    expect(workForHosted(plain)).toEqual(workForMarking(plain))
+  })
+
+  it("sends the pictures' text to the marker and never the pictures themselves", async () => {
+    const calls: { model: string; messages: { content: unknown }[] }[] = []
+    const picture = "data:image/png;base64,iVBORw0KGgo="
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      calls.push(body)
+      const content = body.model === VISION_MODEL ? "A diagram of a water cycle." : JSON.stringify(answer)
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }))
+    }) as unknown as typeof fetch
+    const result = await markHosted({ ...input, task: "", taskImages: [picture] }, "k", fetcher)
+    expect(result).toMatchObject({ ok: true, marks: { A: { score: 5 } } })
+    expect(result).not.toHaveProperty("imagesUnread")
+    expect(calls.map((c) => c.model)).toEqual([VISION_MODEL, HOSTED_MODEL])
+    expect(calls[0].messages[0].content).toMatchObject([{ type: "text" }, { type: "image_url", image_url: { url: picture } }])
+    const marking = JSON.stringify(calls[1])
+    expect(marking).toContain('Pictures attached to the task, as read for you:\\n\\"\\"\\"\\nA diagram of a water cycle.')
+    expect(marking).not.toContain("data:image")
+  })
+
+  it("still marks, and says the pictures went unread, when the picture reader fails", async () => {
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      if (JSON.parse(String(init.body)).model === VISION_MODEL) return new Response("{}", { status: 500 })
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }))
+    }) as unknown as typeof fetch
+    const result = await markHosted({ ...input, taskImages: ["data:image/png;base64,iVBORw0KGgo="] }, "k", fetcher)
+    expect(result).toMatchObject({ ok: true, imagesUnread: true, marks: { A: { score: 5 } } })
   })
 
   it("reports a used-up allowance as busy, with when to try again, and anything else as failed", async () => {
@@ -242,5 +335,9 @@ describe("hosted marking (no download)", () => {
     expect(markRequest.safeParse(input).success).toBe(true)
     expect(markRequest.safeParse({ ...input, criteria: [] }).success).toBe(false)
     expect(markRequest.safeParse({ ...input, text: " " }).success).toBe(false)
+    const png = "data:image/png;base64,iVBORw0KGgo="
+    expect(markRequest.safeParse({ ...input, taskImages: [png, png, png] }).success).toBe(true)
+    expect(markRequest.safeParse({ ...input, taskImages: [png, png, png, png] }).success).toBe(false)
+    expect(markRequest.safeParse({ ...input, taskImages: ["data:text/html;base64,PGI+"] }).success).toBe(false)
   })
 })

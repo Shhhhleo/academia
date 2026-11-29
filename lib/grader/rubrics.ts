@@ -291,6 +291,13 @@ const LANGUAGE_GROUPS = new Set(["Language and literature", "Language acquisitio
 /** Language subjects are the only ones marked by type of writing; other subjects have their own criteria for that. */
 export const isLanguageGroup = (group: string | undefined) => !!group && LANGUAGE_GROUPS.has(group)
 
+const SECTIONED_GROUPS = new Set(["Arts", "Design", "Personal project", "The arts"])
+/**
+ * Work written as a part per criterion that is handed in bit by bit: an arts process journal, a design folder, the personal project report, any portfolio.
+ * Only this work can have a criterion that is "not started". An essay or a test answers every criterion with the same writing.
+ */
+export const criteriaInSections = (group: string | undefined, taskType: string) => taskType === "Project / portfolio" || (!!group && SECTIONED_GROUPS.has(group))
+
 /** Task types that exist for this programme and subject group (no lab reports in English, no IA in the MYP). */
 export function taskTypesFor(programme: "MYP" | "DP", group: string | undefined): TaskType[] {
   if (programme === "DP" && group === "Core (TOK / EE)") return ["Extended essay", "TOK essay", "Other"]
