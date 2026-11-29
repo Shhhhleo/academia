@@ -29,6 +29,7 @@ export default function PrivacyPage() {
         <li><strong>ManageBac calendar link</strong> (only if you connect it): encrypted with AES-256-GCM before storage, used only to fetch your calendar, and never shown back in full.</li>
         <li><strong>Google Calendar secret address</strong> (only if you connect it): stored and protected the same way as the ManageBac link.</li>
         <li><strong>Your Academia calendar link</strong> (only if you create one): we keep only a fingerprint of it, not the link itself. Anyone you give the link to can see the titles, dates and notes of your assessments, events, reminders and to-dos, so share it only with calendars you own. You can turn it off at any time.</li>
+        <li><strong>Which features you open:</strong> one note per feature per day (for example, that you opened the Grade Calculator on a given day), so we can see which features are used. It records nothing about what you did there.</li>
         <li><strong>Preferences:</strong> theme, accent colour, density and grading defaults.</li>
       </ul>
 

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress"
 import { deviceSupport, generate, stopAi, type Support } from "@/lib/grader/ai/client"
 import { allowFolder, canChooseFolder, chooseFolder, forgetFolder, modelDownloaded, savedFolder, type SavedFolder } from "@/lib/grader/ai/folder"
-import type { Mark } from "@/lib/grader/ai/hosted"
+import type { Mark, Step } from "@/lib/grader/ai/hosted"
 import { buildMarkMessages, MARK_PREFILL, MARK_TOKENS, parseMark, workForMarking, type MarkInput } from "@/lib/grader/ai/prompt"
 import { CHAT_MODEL_MB } from "@/lib/grader/ai/protocol"
 
@@ -17,7 +17,7 @@ export type Marker = "hosted" | "device" | "checklist"
 export const MARKERS: Record<Marker, { label: string; note: string }> = {
   hosted: {
     label: "AI marker",
-    note: "An open-source AI reads your work and marks each criterion in a few seconds. Nothing to download. Your work is sent to Groq, the service that runs the AI, to be marked.",
+    note: "Academia's AI marker reads your work and marks each criterion in a few seconds. Nothing to download. Your work, and any pictures you add to the task, are sent to Groq, the service that runs the AI, to be marked.",
   },
   device: {
     label: "On this device",
@@ -68,7 +68,7 @@ function friendly(message: string) {
  */
 export function useAiMarks(input: MarkInput | null, marker: Marker) {
   const [phase, setPhase] = useState<Phase>({ kind: "starting" })
-  const [hosted, setHosted] = useState<Record<string, Mark>>({})
+  const [hosted, setHosted] = useState<{ marks: Record<string, Mark>; steps: Step[]; imagesUnread?: boolean }>({ marks: {}, steps: [] })
   const [attempt, setAttempt] = useState(0)
 
   // ── Hosted: one request, every criterion ──
@@ -80,7 +80,7 @@ export function useAiMarks(input: MarkInput | null, marker: Marker) {
         const json = await res.json().catch(() => null)
         if (abort.signal.aborted) return
         if (res.ok && json?.marks) {
-          setHosted(json.marks)
+          setHosted({ marks: json.marks, steps: Array.isArray(json.steps) ? json.steps : [], imagesUnread: json.imagesUnread === true })
           setPhase({ kind: "done" })
         } else if (res.status === 429) setPhase({ kind: "busy", retryAfter: Number(json?.retryAfter) || 60 })
         else setPhase({ kind: "error", message: res.status === 503 ? "The AI marker isn't switched on for this site yet." : "The AI marker couldn't mark this just now." })
@@ -150,13 +150,17 @@ export function useAiMarks(input: MarkInput | null, marker: Marker) {
   }, [running, input])
 
   const marks: Record<string, Mark> =
-    marker === "hosted" ? hosted : Object.fromEntries((input?.criteria ?? []).flatMap((c) => (replies[c.id] === undefined ? [] : [[c.id, parseMark(replies[c.id], c.max)]])))
+    marker === "hosted" ? hosted.marks : Object.fromEntries((input?.criteria ?? []).flatMap((c) => (replies[c.id] === undefined ? [] : [[c.id, parseMark(replies[c.id], c.max)]])))
 
   return {
     marker,
     input,
     phase,
     marks,
+    /** What to change, most valuable first. Only the hosted marker writes these. */
+    steps: marker === "hosted" ? hosted.steps : [],
+    /** Pictures were added to the task but the AI could not read them. */
+    imagesUnread: marker === "hosted" && !!hosted.imagesUnread,
     replies,
     /** An AI is marking this grade, or has, or tried to. */
     on: !!input && (marker === "hosted" || running),

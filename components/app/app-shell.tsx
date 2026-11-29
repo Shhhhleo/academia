@@ -1,8 +1,10 @@
 "use client"
 
-import { useState, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
+import { usePathname } from "next/navigation"
 import { Menu, Search, X } from "lucide-react"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
+import { recordVisit } from "@/lib/data/visit-actions"
 import { cn } from "@/lib/utils"
 import { AppTour } from "./app-tour"
 import { GlobalSearch } from "./global-search"
@@ -30,7 +32,17 @@ function subscribeCollapsed(cb: () => void) {
   }
 }
 
+// Features already recorded since the page loaded: the server keeps one visit per day, so one call each is enough.
+const visited = new Set<string>()
+
 export function AppShell({ children }: { children: ReactNode }) {
+  const feature = usePathname().split("/")[1]
+  useEffect(() => {
+    if (!feature || visited.has(feature)) return
+    visited.add(feature)
+    void recordVisit(feature)
+  }, [feature])
+
   const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false)
   const [mobileNav, setMobileNav] = useState(false)
   const [mobileSearch, setMobileSearch] = useState(false)
