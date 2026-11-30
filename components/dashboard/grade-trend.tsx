@@ -104,7 +104,6 @@ export function GradeTrend({
   return (
     <Panel
       title="Grade trend"
-      description={description}
       className={cn("flex flex-col", className)}
       bodyClassName="flex flex-1 flex-col"
       action={
@@ -126,6 +125,8 @@ export function GradeTrend({
         </div>
       }
     >
+      {/* In the body, not the header: beside the switch it wraps into a narrow column on phones. */}
+      <p className="-mt-3 mb-4 text-sm text-muted-foreground">{description}</p>
       {points.length > 1 ? (
         // Grows to match the taller panel beside it, so the card has no dead space under the chart.
         <div key={metric} className="anim-fade relative min-h-[220px] flex-1">
@@ -177,13 +178,17 @@ export function GradeTrend({
                   key={fig.id}
                   type="button"
                   aria-pressed={pinned === fig.id}
-                  onClick={() => setPinned(pinned === fig.id ? null : fig.id)}
+                  onClick={() => {
+                    // Touch has no mouse-leave, so a tap must also clear the preview or a figure can never be switched off.
+                    setHovered(null)
+                    setPinned(pinned === fig.id ? null : fig.id)
+                  }}
                   onMouseEnter={() => setHovered(fig.id)}
                   onMouseLeave={() => setHovered(null)}
                   onFocus={() => setHovered(fig.id)}
                   onBlur={() => setHovered(null)}
                   className={cn(
-                    "rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    "flex flex-col justify-start rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                     active === fig.id && "bg-surface-2",
                     pinned === fig.id && "border-border",
                   )}
