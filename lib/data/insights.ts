@@ -26,12 +26,44 @@ export function averageTimeline(subjects: Pick<SubjectLike, "id" | "history">[])
     const latest = subjects
       .map((s) => s.history.filter((h) => h.date <= date).at(-1)?.grade)
       .filter((g): g is number => g != null)
+    const total = latest.reduce((a, b) => a + b, 0)
     return {
       date,
-      average: Math.round((latest.reduce((a, b) => a + b, 0) / latest.length) * 100) / 100,
+      average: Math.round((total / latest.length) * 100) / 100,
+      total,
       subjects: latest.length,
     }
   })
+}
+
+export interface TrendPoint {
+  date: string
+  average: number
+  total: number
+  subjects: number
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+/**
+ * Headline figures for one trend line. Peak looks at the whole year. For totals, lowest and change only
+ * compare points where every subject is already counted, otherwise the early ramp-up would always win.
+ */
+export function trendFigures(points: TrendPoint[], key: "average" | "total") {
+  const current = points.at(-1)
+  if (!current) return null
+  const previous = points.at(-2)
+  const span = key === "total" ? points.filter((p) => p.subjects === current.subjects) : points
+  const start = span[0]
+  return {
+    current,
+    /** Movement since the previous graded task; null when this is the first one. */
+    step: previous ? round2(current[key] - previous[key]) : null,
+    peak: points.reduce((best, p) => (p[key] > best[key] ? p : best), points[0]),
+    low: span.reduce((best, p) => (p[key] < best[key] ? p : best), start),
+    start,
+    change: round2(current[key] - start[key]),
+  }
 }
 
 export interface UpcomingItem {

@@ -140,7 +140,7 @@ export function CalendarView({
             </>
           ) : (
             <p className="mt-1 text-xs text-muted-foreground">
-              <Link href="/integrations/managebac" className="font-medium text-primary hover:underline">
+              <Link href="/calendar?tab=connections#managebac" className="font-medium text-primary hover:underline">
                 Connect your calendar
               </Link>{" "}
               to pull in deadlines automatically.

@@ -213,6 +213,42 @@ html[data-density="compact"] { --card-pad: 1rem; --row-pad: 0.375rem; }
   .shadow-card { box-shadow: var(--shadow-card); }
 }
 
+/* Motion: fast, state-conveying, always from an already-visible default (keyframes only declare `from`). */
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fade-rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes fade-only { from { opacity: 0; } }
+@keyframes grow-x { from { transform: scaleX(0); } }
+@keyframes grow-y { from { transform: scaleY(0); } }
+@keyframes pop-in { from { opacity: 0; transform: scale(0.96); } }
+/* ProgressRing sets --ring-c to its circumference, so the arc draws from empty */
+@keyframes ring-fill { from { stroke-dashoffset: var(--ring-c); } }
+
+@layer utilities {
+  /* A page or panel settling in after navigation */
+  .anim-in { animation: fade-rise 280ms var(--ease-out) both; }
+  .anim-fade { animation: fade-only 200ms ease-out both; }
+  .anim-pop { animation: pop-in 180ms var(--ease-out) both; }
+  /* A list arriving as a list: children cascade, total delay capped at 240ms */
+  .anim-stagger > * { animation: fade-rise 320ms var(--ease-out) both; }
+  .anim-stagger > :nth-child(2) { animation-delay: 40ms; }
+  .anim-stagger > :nth-child(3) { animation-delay: 80ms; }
+  .anim-stagger > :nth-child(4) { animation-delay: 120ms; }
+  .anim-stagger > :nth-child(5) { animation-delay: 160ms; }
+  .anim-stagger > :nth-child(6) { animation-delay: 200ms; }
+  .anim-stagger > :nth-child(n + 7) { animation-delay: 240ms; }
+  /* Meters and bars fill to their value */
+  .anim-grow-x { transform-origin: left center; animation: grow-x 700ms var(--ease-out) both; }
+  .anim-grow-y { transform-origin: center bottom; animation: grow-y 700ms var(--ease-out) both; }
+  .anim-ring { animation: ring-fill 800ms var(--ease-out) both; }
+  /* Height-animating disclosure: <div class="collapsible" data-open="true|false"><div>…</div></div> */
+  .collapsible { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 220ms var(--ease-out); }
+  .collapsible[data-open="true"] { grid-template-rows: 1fr; }
+  .collapsible > * { min-height: 0; overflow: hidden; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

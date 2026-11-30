@@ -1,6 +1,8 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
+import Link from "next/link"
+import { Standing } from "@/components/calculator/standing"
 import { ArrowRight, Plus, RotateCcw, X } from "lucide-react"
 import { useShell } from "@/components/app/shell-context"
 import { Panel } from "@/components/app/page-header"
@@ -26,12 +28,28 @@ const num = (v: string) => (v.trim() === "" ? null : Number(v))
 
 export function WhatIf({ initialSubjectId }: { initialSubjectId?: string }) {
   const { subjects } = useShell()
-  const [subjectId, setSubjectId] = useState(initialSubjectId ?? subjects[0]?.id ?? "")
+  // Only an explicit ?subject= opens pre-selected; otherwise the calculator starts plain.
+  const startId = subjects.some((s) => s.id === initialSubjectId) ? (initialSubjectId as string) : ""
+  const [subjectId, setSubjectId] = useState(startId)
   const [rows, setRows] = useState<Row[]>([blankRow()])
   const subject = subjects.find((s) => s.id === subjectId)
   const [target, setTarget] = useState<string>(String(subject?.target_grade ?? 7))
   const [nextWeight, setNextWeight] = useState("1")
   const [nextComponent, setNextComponent] = useState("")
+  const topRef = useRef<HTMLDivElement>(null)
+
+  const choose = (id: string, jump = false) => {
+    setSubjectId(id)
+    setRows([blankRow()])
+    setTarget(String(subjects.find((s) => s.id === id)?.target_grade ?? 7))
+    setNextWeight("1")
+    setNextComponent("")
+    if (jump) {
+      const calmly = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      topRef.current?.scrollIntoView({ behavior: calmly ? "auto" : "smooth", block: "start" })
+      document.getElementById("calc-subject")?.focus({ preventScroll: true })
+    }
+  }
 
   const result = useMemo(() => {
     if (!subject) return null
@@ -66,36 +84,57 @@ export function WhatIf({ initialSubjectId }: { initialSubjectId?: string }) {
     return { now, projected, need, hypotheticals: usable.length }
   }, [subject, rows, target, nextWeight, nextComponent])
 
-  if (!subject || !result) {
-    return <p className="text-sm text-muted-foreground">Add a subject first to use the calculator.</p>
+  if (subjects.length === 0) {
+    return (
+      <Panel title="No subjects yet">
+        <p className="text-sm text-muted-foreground">
+          The calculator works from your subjects and their grades.{" "}
+          <Link href="/subjects" className="font-medium text-primary hover:underline">
+            Add a subject
+          </Link>{" "}
+          to get started.
+        </p>
+      </Panel>
+    )
   }
 
-  const isMyp = subject.programme === "MYP"
-  const delta = result.now.grade != null && result.projected.grade != null ? result.projected.grade - result.now.grade : null
+  const isMyp = subject?.programme === "MYP"
+  const delta = result && result.now.grade != null && result.projected.grade != null ? result.projected.grade - result.now.grade : null
+
+  const picker = (
+    <div className="max-w-xs">
+      <label htmlFor="calc-subject" className="mb-1.5 block text-sm font-medium">
+        Subject
+      </label>
+      <NativeSelect id="calc-subject" value={subjectId} onChange={(e) => choose(e.target.value)}>
+        <option value="" disabled>
+          Choose a subject
+        </option>
+        {subjects.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name}
+          </option>
+        ))}
+      </NativeSelect>
+    </div>
+  )
 
   return (
-    <div className="grid gap-4 lg:grid-cols-5">
+    <div className="space-y-6">
+      <div ref={topRef} className="scroll-mt-20">
+        {!subject || !result ? (
+          <Panel title="Grade calculator" description="Pick a subject to begin. Nothing is filled in for you.">
+            <div className="mb-5">{picker}</div>
+            <ul className="space-y-1.5 text-sm text-muted-foreground">
+              <li>Add hypothetical results and see the grade they would give you.</li>
+              <li>See the lowest score on your next task that reaches a target grade.</li>
+              <li>Nothing here is saved to your subjects.</li>
+            </ul>
+          </Panel>
+        ) : (
+    <div key={subject.id} className="anim-in grid gap-4 lg:grid-cols-5">
       <Panel title="What if…" description="Add hypothetical results and watch your grade change. Nothing here is saved." className="lg:col-span-3">
-        <div className="mb-5 max-w-xs">
-          <label htmlFor="calc-subject" className="mb-1.5 block text-sm font-medium">
-            Subject
-          </label>
-          <NativeSelect
-            id="calc-subject"
-            value={subjectId}
-            onChange={(e) => {
-              setSubjectId(e.target.value)
-              setRows([blankRow()])
-              setTarget(String(subjects.find((s) => s.id === e.target.value)?.target_grade ?? 7))
-            }}
-          >
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
+        <div className="mb-5">{picker}</div>
 
         <ol className="space-y-3">
           {rows.map((r, i) => (
@@ -255,6 +294,11 @@ export function WhatIf({ initialSubjectId }: { initialSubjectId?: string }) {
           </div>
         </Panel>
       </div>
+    </div>
+        )}
+      </div>
+
+      <Standing subjects={subjects} selectedId={subjectId} onPick={(id) => choose(id, true)} />
     </div>
   )
 }

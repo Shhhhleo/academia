@@ -9,10 +9,14 @@ export interface MarkInput {
   /** The criteria the AI can mark, each with what it asks for (its strands). */
   criteria: { id: string; name: string; max: number; asks: string[] }[]
   text: string
+  /** Pictures pasted under the task (a task sheet, a stimulus, a diagram), as data URLs. Read by the hosted marker only. */
+  taskImages?: string[]
+  /** The work has a part per criterion (a portfolio, design folder or project report), so a criterion can be not started. Hosted marker only. */
+  sections?: boolean
 }
 
 // shortcut: a 4 GB graphics card holds about 2,400 words of work beside the model; longer work is read from both ends. Raise when models that list fewer scores per token are published.
-const MAX_WORDS = 2400
+export const MAX_WORDS = 2400
 const HEAD_WORDS = 1800
 
 /** The work as the model reads it, and whether the middle was cut out. */
@@ -24,27 +28,34 @@ export function workForMarking(text: string) {
 
 const NUMERALS = ["i", "ii", "iii", "iv", "v", "vi"]
 
+// Shared by the on-device and the hosted marker.
+export const student = (input: MarkInput) => (input.programme === "MYP" ? `an MYP Year ${input.year}` : "a Diploma Programme")
+export const STRICT =
+  "You give the mark a moderator would agree with. Be strict: long, fluent or well-referenced work is not automatically good. Judge the depth, accuracy and relevance of the thinking, and whether each part really does what the criterion asks."
+export const LEVELS = `Levels:
+1-2 limited: lists a few facts or steps with little explanation; mostly description; gaps or errors
+3-4 adequate: covers the main points with some explanation, but parts are thin, generic, descriptive or not linked together
+5-6 substantial: detailed and mostly accurate, explains reasons and effects, clearly linked to the task or statement of inquiry, with some depth missing
+7-8 excellent: thorough, accurate and insightful throughout, precise subject vocabulary, every part justified and linked to the task or statement of inquiry`
+/** What a criterion asks for, as the numbered strands of the rubric. */
+export const strands = (asks: string[]) => asks.map((a, i) => `${NUMERALS[i] ?? i + 1}. ${a}`).join("\n")
+
 /**
  * Chat messages asking the on-device model to mark the work on one criterion.
  * Every criterion is marked on the MYP's 0–8 scale (two marks per level) and scaled to its own maximum by parseMark.
  */
 export function buildMarkMessages(input: MarkInput, criterion: MarkInput["criteria"][number]): ChatMessage[] {
-  const student = input.programme === "MYP" ? `an MYP Year ${input.year}` : "a Diploma Programme"
-  const asks = criterion.asks.length ? ` The student should:\n${criterion.asks.map((a, i) => `${NUMERALS[i] ?? i + 1}. ${a}`).join("\n")}` : ""
+  const asks = criterion.asks.length ? ` The student should:\n${strands(criterion.asks)}` : ""
   return [
     {
       role: "system",
-      content: `You are an experienced IB ${input.subjectName} teacher marking ${student} student's work against one criterion. You give the mark a moderator would agree with. Be strict: long, fluent or well-referenced work is not automatically good. Judge the depth, accuracy and relevance of the thinking, and whether each part really does what the criterion asks.`,
+      content: `You are an experienced IB ${input.subjectName} teacher marking ${student(input)} student's work against one criterion. ${STRICT}`,
     },
     {
       role: "user",
       content: `Criterion ${criterion.id}: ${criterion.name} (0 to 8).${asks}
 ${input.task?.trim() ? `\nThe task was: ${input.task.trim()}\n` : ""}
-Levels:
-1-2 limited: lists a few facts or steps with little explanation; mostly description; gaps or errors
-3-4 adequate: covers the main points with some explanation, but parts are thin, generic, descriptive or not linked together
-5-6 substantial: detailed and mostly accurate, explains reasons and effects, clearly linked to the task or statement of inquiry, with some depth missing
-7-8 excellent: thorough, accurate and insightful throughout, precise subject vocabulary, every part justified and linked to the task or statement of inquiry
+${LEVELS}
 
 The student's work (${input.taskType}):
 """

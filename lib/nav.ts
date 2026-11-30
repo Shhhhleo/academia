@@ -1,7 +1,6 @@
 import {
   BellRing,
   BookOpen,
-  CalendarSync,
   Calculator,
   FileCheck,
   CalendarDays,
@@ -9,7 +8,6 @@ import {
   ClipboardList,
   LayoutDashboard,
   ListTodo,
-  Link2,
   Settings,
   Sunrise,
   Target,
@@ -31,7 +29,7 @@ export const NAV_SECTIONS: { label: string; items: NavItem[] }[] = [
       { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, keywords: "home overview" },
       { href: "/subjects", label: "My Subjects", icon: BookOpen, keywords: "classes courses" },
       { href: "/assessments", label: "Assessments", icon: ClipboardList, keywords: "tasks summatives exams grades" },
-      { href: "/calendar", label: "Calendar", icon: CalendarDays, keywords: "deadlines schedule events" },
+      { href: "/calendar", label: "Calendar", icon: CalendarDays, keywords: "deadlines schedule events managebac google sync import ical connect integration connections" },
     ],
   },
   {
@@ -50,13 +48,6 @@ export const NAV_SECTIONS: { label: string; items: NavItem[] }[] = [
       { href: "/calculator", label: "Grade Calculator", icon: Calculator, keywords: "what if predict required" },
       { href: "/goals", label: "Goals & Progress", icon: Target, keywords: "targets" },
       { href: "/analytics", label: "Analytics", icon: ChartLine, keywords: "charts trends statistics" },
-    ],
-  },
-  {
-    label: "Connect",
-    items: [
-      { href: "/integrations/managebac", label: "ManageBac Integration", icon: Link2, keywords: "sync import ical" },
-      { href: "/integrations/google-calendar", label: "Google Calendar", icon: CalendarSync, keywords: "google sync subscribe ical" },
     ],
   },
 ]

@@ -37,7 +37,7 @@ export function UpcomingList({ items, today }: { items: UpcomingItem[]; today: s
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">
         Nothing due. Add upcoming tasks, or{" "}
-        <Link href="/integrations/managebac" className="font-medium text-primary hover:underline">
+        <Link href="/calendar?tab=connections" className="font-medium text-primary hover:underline">
           connect ManageBac
         </Link>{" "}
         to pull in deadlines.

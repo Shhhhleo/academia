@@ -11,7 +11,7 @@ export default function AssessmentsPage() {
     <>
       <PageHeader
         title="Assessments"
-        description="Every summative, exam and task across your subjects. Search, filter by subject or type, and sort any column."
+        description="Every summative, exam and task across your subjects. Search and filter, then sort or group them however you like."
         actions={<AddAssessmentButton />}
       />
       <Suspense>

@@ -1,27 +1,28 @@
 "use client"
 
-import { useRef, useState, type DragEvent, type FormEvent, type ReactNode } from "react"
-import { AlertCircle, Check, ChevronDown, FileText, Loader2, Lock, Sparkles, Upload, X } from "lucide-react"
+import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode } from "react"
+import { AlertCircle, Check, ChevronDown, FileText, ImagePlus, Loader2, Lock, PencilLine, Sparkles, Upload, X } from "lucide-react"
 import { cn } from "cn"
 import { useShell } from "@/components/app/shell-context"
 import { Panel } from "@/components/app/page-header"
-import { GradeNumber } from "@/components/grades/grade-badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect } from "@/components/ui/native-select"
 import { Progress, ProgressLabel } from "@/components/ui/progress"
 import { Textarea } from "@/components/ui/textarea"
-import { AiPanel, useAiMarks } from "@/components/grader/ai-marker"
+import { MarkerChoice, readMarker, writeMarker, type Marker } from "@/components/grader/ai-marker"
+import { Evaluation } from "@/components/grader/evaluation"
+import { useMounted } from "@/hooks/use-mounted"
 import { matchTask } from "@/lib/grader/ai/client"
-import { parseMark, type MarkInput } from "@/lib/grader/ai/prompt"
-import { builtInRubric, isLanguageGroup, taskExample, taskTypesFor, WRITING_MODES, type GradeResult, type TaskType } from "@/lib/grader/rubrics"
-import { DEFAULT_DP_BOUNDARIES, mypGradeFromTotal, percentToGrade } from "@/lib/grades"
+import type { MarkInput } from "@/lib/grader/ai/prompt"
+import { builtInRubric, criteriaInSections, isLanguageGroup, taskExample, taskTypesFor, WRITING_MODES, type GradeResult, type TaskType } from "@/lib/grader/rubrics"
 import { SUBJECT_GROUPS } from "@/lib/ib"
 
 const OTHER = "__other"
 const label = "mb-1.5 block text-sm font-medium"
 const hint = "mt-1.5 text-xs text-muted-foreground"
 const MAX_TEXT = 200_000 // matches gradeRequest.text
+const MAX_PICTURES = 3 // matches markRequest.taskImages
 
 class UserError extends Error {}
 
@@ -50,15 +51,32 @@ async function fileText(file: File): Promise<string> {
   }
 }
 
+/** A picture shrunk in the browser to a JPEG data URL: a phone photo is several MB, and the request to the AI marker must stay small. */
+async function shrink(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file)
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement("canvas")
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  const ctx = canvas.getContext("2d")
+  if (!ctx) throw new Error("no canvas")
+  // A see-through PNG would turn black as a JPEG.
+  ctx.fillStyle = "#fff"
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close()
+  return canvas.toDataURL("image/jpeg", 0.8)
+}
+
 type Stage = "reading" | "matching" | "grading"
 const STAGE_TEXT: Record<Stage, string> = { reading: "Reading your file…", matching: "Checking it answers the task…", grading: "Grading…" }
 
-/** A numbered group of fields. */
-function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+/** A numbered group of fields. The numbers are the order to fill them in. */
+function Step({ n, title, children, className }: { n: number; title: string; children: ReactNode; className?: string }) {
   return (
-    <fieldset className="grid gap-4">
-      <legend className="mb-3 flex items-center gap-2.5 text-sm font-semibold">
-        <span className="grid size-6 place-items-center rounded-full bg-primary/15 text-xs text-primary tabular" aria-hidden="true">
+    <fieldset className={cn("grid min-w-0 content-start gap-4", className)}>
+      <legend className="mb-4 flex items-center gap-2.5 font-heading text-base font-semibold">
+        <span className="grid size-6 place-items-center rounded-full bg-primary font-mono text-xs text-primary-foreground tabular-nums" aria-hidden="true">
           {n}
         </span>
         {title}
@@ -68,8 +86,12 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
   )
 }
 
-export function TaskGrader() {
+export function TaskGrader({ hostedAi }: { hostedAi: boolean }) {
   const { subjects, profile } = useShell()
+  // The saved choice is read after hydration: the server doesn't know it.
+  const mounted = useMounted()
+  const [chosen, setChosen] = useState<Marker | null>(null)
+  const marker = chosen ?? (mounted ? readMarker(hostedAi) : hostedAi ? "hosted" : "checklist")
   const [subjectId, setSubjectId] = useState(subjects[0]?.id ?? OTHER)
   const subject = subjects.find((s) => s.id === subjectId)
   const [programme, setProgramme] = useState<"MYP" | "DP">(profile.programme)
@@ -80,13 +102,19 @@ export function TaskGrader() {
   const [result, setResult] = useState<GradeResult | null>(null)
   const [feedback, setFeedback] = useState<MarkInput | null>(null)
   const [gradeNo, setGradeNo] = useState(0)
+  /** What was graded, in a line: shown above the result while the form is folded away. */
+  const [graded, setGraded] = useState("")
+  const [editing, setEditing] = useState(true)
   const [chosenType, setChosenType] = useState<TaskType>("Summative assessment")
   const [otherGroup, setOtherGroup] = useState("")
   const [otherName, setOtherName] = useState("")
   const [ticked, setTicked] = useState<{ rubric: string; ids: string[] }>({ rubric: "", ids: [] })
   const [fileName, setFileName] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [pictures, setPictures] = useState<string[]>([])
+  const [pictureNote, setPictureNote] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const pictureRef = useRef<HTMLInputElement>(null)
 
   // Everything below follows the subject: its group decides the task types, the criteria and the examples.
   const group = (subject ? builtInRubric(subject.programme, subject.subject_group ?? undefined, "Other", subject.name) : builtInRubric(programme, otherGroup || undefined, "Other", otherName)).group
@@ -121,6 +149,25 @@ export function TaskGrader() {
   function clearFile() {
     if (fileRef.current) fileRef.current.value = ""
     setFileName(null)
+  }
+
+  async function addPictures(files: File[]) {
+    const images = files.filter((f) => f.type.startsWith("image/"))
+    if (!images.length) return
+    const room = MAX_PICTURES - pictures.length
+    const read = (await Promise.all(images.slice(0, room).map((f) => shrink(f).catch(() => null)))).filter((url) => url !== null)
+    setPictures((now) => [...now, ...read].slice(0, MAX_PICTURES))
+    setPictureNote(
+      images.length > room ? `Up to ${MAX_PICTURES} pictures, so the rest were left out.` : read.length < Math.min(images.length, room) ? "A picture couldn't be opened. Try a PNG or JPEG." : null,
+    )
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const images = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"))
+    if (!images.length) return
+    // A copied picture has no text to paste, so nothing is lost by taking it.
+    e.preventDefault()
+    void addPictures(images)
   }
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
@@ -165,23 +212,20 @@ export function TaskGrader() {
       if (!res.ok) setError(json?.error ?? "Something went wrong while grading. Try again.")
       else {
         const graded = json as GradeResult
+        const programmeSent = String(fd.get("programme")) === "DP" ? "DP" : "MYP"
+        const year = Number(fd.get("year")) || 1
+        const subjectName = String(fd.get("subjectName") ?? "")
         setResult(graded)
-        // What the on-device AI can mark: enough text, and the criteria judged from written work.
+        // What an AI can mark: enough text, and the criteria judged from written work.
         const markable = graded.criteria.flatMap(({ id, name, max, asks }) => (asks ? [{ id, name, max, asks }] : []))
         setFeedback(
           work.trim().split(/\s+/).length >= 20 && markable.length
-            ? {
-                programme: String(fd.get("programme")) === "DP" ? "DP" : "MYP",
-                year: Number(fd.get("year")) || 1,
-                subjectName: String(fd.get("subjectName") ?? ""),
-                taskType,
-                task,
-                criteria: markable,
-                text: work,
-              }
+            ? { programme: programmeSent, year, subjectName, taskType, task, taskImages: pictures.length ? pictures : undefined, sections: criteriaInSections(group, taskType), criteria: markable, text: work }
             : null,
         )
+        setGraded(`${subjectName}, ${programmeSent} ${year}, ${taskType.toLowerCase()}`)
         setGradeNo((n) => n + 1)
+        setEditing(false)
       }
     } catch (err) {
       setError(err instanceof UserError ? err.message : "Couldn't reach the grader. Check your connection and try again.")
@@ -197,385 +241,322 @@ export function TaskGrader() {
     .join("\n")
 
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-5">
-      <Panel title="Grade a task" description="Three quick steps. Nothing is saved." className="lg:col-span-2">
-        <form onSubmit={onSubmit} className="grid gap-7" aria-busy={busy}>
-          <Step n={1} title="The task">
-            <div>
-              <label htmlFor="g-subject" className={label}>Subject</label>
-              <NativeSelect id="g-subject" value={subjectId} onChange={(e) => setSubjectId(e.target.value)}>
-                {subjects.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
-                ))}
-                <option value={OTHER}>Another subject…</option>
-              </NativeSelect>
-            </div>
-
-            {!subject && (
-              <div className="grid gap-3 rounded-lg border bg-surface-2/50 p-3 sm:grid-cols-2">
+    <div className="grid gap-4">
+      {/* Folded away once there is a result, never unmounted: the fields and the chosen file stay as they were. */}
+      <div hidden={!editing}>
+        <Panel title="Grade a task" description="Three steps. Academia never saves your work.">
+          <form onSubmit={onSubmit} className="grid gap-x-10 gap-y-8 lg:grid-cols-5" aria-busy={busy}>
+            <Step n={1} title="The task" className="lg:col-span-5">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_8rem_minmax(0,2fr)_minmax(0,2fr)]">
                 <div>
-                  <label htmlFor="g-programme" className={label}>Programme</label>
-                  <NativeSelect
-                    id="g-programme"
-                    name="programme"
-                    value={programme}
-                    onChange={(e) => {
-                      setProgramme(e.target.value as "MYP" | "DP")
-                      setOtherGroup("")
-                    }}
-                  >
-                    <option value="MYP">MYP</option>
-                    <option value="DP">DP</option>
+                  <label htmlFor="g-subject" className={label}>Subject</label>
+                  <NativeSelect id="g-subject" value={subjectId} onChange={(e) => setSubjectId(e.target.value)}>
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                    <option value={OTHER}>Another subject…</option>
                   </NativeSelect>
                 </div>
                 <div>
-                  <label htmlFor="g-group" className={label}>Subject group</label>
-                  <NativeSelect id="g-group" name="subjectGroup" value={otherGroup} onChange={(e) => setOtherGroup(e.target.value)}>
-                    <option value="">Work it out from the name</option>
-                    {SUBJECT_GROUPS[programme].map((g) => (
-                      <option key={g} value={g}>{g}</option>
+                  <label htmlFor="g-year" className={label}>Year</label>
+                  <NativeSelect id="g-year" name="year" defaultValue={defaultYear} key={prog}>
+                    {Array.from({ length: prog === "DP" ? 2 : 5 }, (_, i) => (
+                      <option key={i + 1} value={i + 1}>{prog} {i + 1}</option>
                     ))}
                   </NativeSelect>
                 </div>
-                <div className="sm:col-span-2">
-                  <label htmlFor="g-name" className={label}>Subject name</label>
-                  <Input id="g-name" name="subjectName" required maxLength={120} value={otherName} onChange={(e) => setOtherName(e.target.value)} placeholder="e.g. Physics" />
+                <div>
+                  <label htmlFor="g-type" className={label}>Task type</label>
+                  <NativeSelect id="g-type" name="taskType" value={taskType} onChange={(e) => setChosenType(e.target.value as TaskType)}>
+                    {taskTypes.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </NativeSelect>
                 </div>
-                {programme === "DP" && (
+                {languageSubject && (
                   <div>
-                    <label htmlFor="g-level" className={label}>Level</label>
-                    <NativeSelect id="g-level" name="level">
-                      <option value="SL">SL</option>
-                      <option value="HL">HL</option>
+                    <label htmlFor="g-mode" className={label}>Type of writing</label>
+                    <NativeSelect id="g-mode" name="mode" defaultValue="" aria-describedby="g-mode-hint">
+                      <option value="">Work it out from the writing</option>
+                      {Object.entries(WRITING_MODES).map(([value, text]) => (
+                        <option key={value} value={value}>{text}</option>
+                      ))}
                     </NativeSelect>
+                    <p id="g-mode-hint" className={hint}>A story is marked on storytelling, a speech on persuasion.</p>
                   </div>
                 )}
               </div>
-            )}
 
-            <div className="grid gap-3 sm:grid-cols-[8rem_1fr]">
-              <div>
-                <label htmlFor="g-year" className={label}>Year</label>
-                <NativeSelect id="g-year" name="year" defaultValue={defaultYear} key={prog}>
-                  {Array.from({ length: prog === "DP" ? 2 : 5 }, (_, i) => (
-                    <option key={i + 1} value={i + 1}>{prog} {i + 1}</option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div>
-                <label htmlFor="g-type" className={label}>Task type</label>
-                <NativeSelect id="g-type" name="taskType" value={taskType} onChange={(e) => setChosenType(e.target.value as TaskType)}>
-                  {taskTypes.map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </NativeSelect>
-              </div>
-            </div>
-
-            {languageSubject && (
-              <div>
-                <label htmlFor="g-mode" className={label}>Type of writing</label>
-                <NativeSelect id="g-mode" name="mode" defaultValue="" aria-describedby="g-mode-hint">
-                  <option value="">Work it out from the task or the writing</option>
-                  {Object.entries(WRITING_MODES).map(([value, text]) => (
-                    <option key={value} value={value}>{text}</option>
-                  ))}
-                </NativeSelect>
-                <p id="g-mode-hint" className={hint}>A story is marked on storytelling, a speech on persuasion, an essay on analysis.</p>
-              </div>
-            )}
-          </Step>
-
-          <Step n={2} title="What's being marked">
-            <div role="group" aria-labelledby="g-criteria-label" aria-describedby="g-criteria-hint">
-              <p id="g-criteria-label" className={label}>
-                {preview.label}
-              </p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {preview.criteria.map((c) => {
-                  const on = tickedIds.includes(c.id)
-                  return (
-                    <label
-                      key={c.id}
-                      className={cn(
-                        "flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm transition-colors hover:bg-muted/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-                        on && "border-primary bg-primary/10 hover:bg-primary/15",
-                      )}
+              {!subject && (
+                <div className="grid gap-3 rounded-lg border bg-surface-2/50 p-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <label htmlFor="g-programme" className={label}>Programme</label>
+                    <NativeSelect
+                      id="g-programme"
+                      name="programme"
+                      value={programme}
+                      onChange={(e) => {
+                        setProgramme(e.target.value as "MYP" | "DP")
+                        setOtherGroup("")
+                      }}
                     >
-                      <input type="checkbox" className="sr-only" checked={on} onChange={() => toggle(c.id)} />
-                      <span
-                        className={cn(
-                          "grid size-6 shrink-0 place-items-center rounded-md border font-mono text-xs font-semibold",
-                          on && "border-primary bg-primary text-primary-foreground",
-                        )}
-                        aria-hidden="true"
-                      >
-                        {on ? <Check className="size-3.5" /> : c.id}
-                      </span>
-                      <span className="leading-snug">
-                        {c.name}
-                        <span className="block text-xs text-muted-foreground">
-                          Criterion {c.id} · out of {c.max}
-                        </span>
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
-              <p id="g-criteria-hint" className={hint} aria-live="polite">
-                {tickedIds.length && tickedIds.length < preview.criteria.length
-                  ? `Grading ${[...tickedIds].sort().join(", ")} only, with feedback on just ${tickedIds.length === 1 ? "that one" : "those"}.`
-                  : `Grading all ${preview.criteria.length} criteria. Tick only the ones your teacher is marking.`}
-              </p>
-            </div>
-
-            <details className="group rounded-lg border">
-              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-3 text-sm font-medium hover:bg-muted/60 [&::-webkit-details-marker]:hidden">
-                Use your teacher&apos;s rubric instead
-                <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
-              </summary>
-              <div className="border-t p-3">
-                <label htmlFor="g-brief" className={label}>Teacher&apos;s rubric</label>
-                <Textarea id="g-brief" name="rubric" rows={4} maxLength={20_000} aria-describedby="g-brief-hint" placeholder={rubricExample} />
-                <p id="g-brief-hint" className={hint}>One criterion per line, with its maximum mark. Leave empty to use the IB criteria above.</p>
-              </div>
-            </details>
-          </Step>
-
-          <Step n={3} title="Your work">
-            <div>
-              <label htmlFor="g-task" className={label}>
-                The task or question <span className="font-normal text-muted-foreground">(optional)</span>
-              </label>
-              <Textarea id="g-task" name="task" rows={2} maxLength={5_000} aria-describedby="g-task-hint" placeholder={`e.g. ${taskExample(group)}`} />
-              <p id="g-task-hint" className={hint}>
-                Paste what your teacher asked, so the grade checks you answered it.
-              </p>
-            </div>
-
-            <div>
-              <span className={label} id="g-file-label">Upload your work</span>
-              <label
-                htmlFor="g-file"
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  setDragging(true)
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={onDrop}
-                className={cn(
-                  "flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed p-4 text-center text-sm transition-colors hover:bg-muted/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-                  dragging && "border-primary bg-primary/10",
-                  fileName && "border-solid",
-                )}
-              >
-                <input
-                  ref={fileRef}
-                  id="g-file"
-                  name="file"
-                  type="file"
-                  accept=".pdf,.docx,.txt,.md"
-                  className="sr-only"
-                  aria-labelledby="g-file-label"
-                  aria-describedby="g-file-hint"
-                  onChange={(e) => setFileName(e.target.files?.[0]?.name ?? null)}
-                />
-                {fileName ? (
-                  <span className="flex max-w-full items-center gap-2 font-medium">
-                    <FileText className="size-4 shrink-0 text-primary" aria-hidden="true" />
-                    <span className="[overflow-wrap:anywhere]">{fileName}</span>
-                  </span>
-                ) : (
-                  <>
-                    <Upload className="size-5 text-muted-foreground" aria-hidden="true" />
-                    <span>
-                      <span className="font-medium text-primary">Choose a file</span> or drag it here
-                    </span>
-                  </>
-                )}
-                <span id="g-file-hint" className="text-xs text-muted-foreground">
-                  PDF, Word or .txt · read on your device, any size
-                </span>
-              </label>
-              {fileName && (
-                <button type="button" onClick={clearFile} className="mt-1.5 inline-flex min-h-6 items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
-                  <X className="size-3" aria-hidden="true" />
-                  Remove file
-                </button>
+                      <option value="MYP">MYP</option>
+                      <option value="DP">DP</option>
+                    </NativeSelect>
+                  </div>
+                  <div>
+                    <label htmlFor="g-group" className={label}>Subject group</label>
+                    <NativeSelect id="g-group" name="subjectGroup" value={otherGroup} onChange={(e) => setOtherGroup(e.target.value)}>
+                      <option value="">Work it out from the name</option>
+                      {SUBJECT_GROUPS[programme].map((g) => (
+                        <option key={g} value={g}>{g}</option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div>
+                    <label htmlFor="g-name" className={label}>Subject name</label>
+                    <Input id="g-name" name="subjectName" required maxLength={120} value={otherName} onChange={(e) => setOtherName(e.target.value)} placeholder="e.g. Physics" />
+                  </div>
+                  {programme === "DP" && (
+                    <div>
+                      <label htmlFor="g-level" className={label}>Level</label>
+                      <NativeSelect id="g-level" name="level">
+                        <option value="SL">SL</option>
+                        <option value="HL">HL</option>
+                      </NativeSelect>
+                    </div>
+                  )}
+                </div>
               )}
-            </div>
 
-            <div>
-              <label htmlFor="g-text" className={label}>
-                {fileName ? "Anything to add" : "Or paste it here"}
-              </label>
-              <Textarea id="g-text" name="text" rows={5} maxLength={200_000} placeholder="Paste your essay, report or answers" />
-            </div>
-          </Step>
-
-          <div className="grid gap-3">
-            {error && (
-              <p role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                {error}
-              </p>
-            )}
-            <Button type="submit" size="lg" className="h-11 w-full" disabled={busy}>
-              {busy ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
-              {stage ? STAGE_TEXT[stage] : "Grade my task"}
-            </Button>
-            {stage && (
-              // Each step is shown half done: how long a step takes isn't known.
-              <Progress value={Math.round(((steps.indexOf(stage) + 0.5) / steps.length) * 100)}>
-                <ProgressLabel>{STAGE_TEXT[stage]}</ProgressLabel>
-                <span className="ml-auto text-sm text-muted-foreground tabular-nums">
-                  Step {steps.indexOf(stage) + 1} of {steps.length}
-                </span>
-              </Progress>
-            )}
-            <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
-              <Lock className="size-3" aria-hidden="true" />
-              Your work is read on your device and never saved.
-            </p>
-          </div>
-        </form>
-      </Panel>
-
-      <div className="lg:col-span-3" aria-live="polite">
-        {result ? (
-          <Evaluation key={gradeNo} result={result} markInput={feedback} />
-        ) : (
-          <Panel>
-            <div className="grid gap-5 py-6">
-              <div className="grid place-items-center gap-2 text-center">
-                <span className="grid size-12 place-items-center rounded-full bg-primary/10 text-primary">
-                  <Sparkles className="size-5" aria-hidden="true" />
-                </span>
-                <p className="font-medium">Your evaluation appears here</p>
-                <p className="max-w-sm text-sm text-muted-foreground">A grade for each criterion, what you did well, and what to change to reach the next band.</p>
+              <div>
+                <label htmlFor="g-task" className={label}>
+                  What your teacher asked <span className="font-normal text-muted-foreground">(optional)</span>
+                </label>
+                <Textarea id="g-task" name="task" rows={2} maxLength={5_000} aria-describedby="g-task-hint" placeholder={`e.g. ${taskExample(group)}`} onPaste={onPaste} />
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  {pictures.map((url, i) => (
+                    <span key={url.slice(-48)} className="relative">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- a picture held in memory, never a file on the server */}
+                      <img src={url} alt={`Picture ${i + 1} of the task`} className="size-20 rounded-md border object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPictures((now) => now.filter((_, at) => at !== i))
+                          setPictureNote(null)
+                        }}
+                        aria-label={`Remove picture ${i + 1}`}
+                        // The visible cross is small; the pseudo-element makes the touch target 44px.
+                        className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full border bg-card text-muted-foreground shadow-card before:absolute before:-inset-3 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                  {pictures.length < MAX_PICTURES && (
+                    <Button type="button" variant="outline" className="h-11 sm:h-9" onClick={() => pictureRef.current?.click()}>
+                      <ImagePlus aria-hidden="true" />
+                      Add a picture
+                    </Button>
+                  )}
+                  <input
+                    ref={pictureRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(e) => {
+                      void addPictures([...(e.target.files ?? [])])
+                      e.target.value = ""
+                    }}
+                  />
+                </div>
+                <p id="g-task-hint" className={hint} aria-live="polite">
+                  {pictureNote ??
+                    (pictures.length && marker !== "hosted"
+                      ? "Only the AI marker can read pictures. Choose it in step 3, or type the task out."
+                      : `Paste the task so the grade checks you answered it. You can also paste or add up to ${MAX_PICTURES} pictures of the task sheet for the AI marker to read.`)}
+                </p>
               </div>
-              <div className="mx-auto w-full max-w-md">
-                <p className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{preview.label}</p>
-                <ul className="divide-y rounded-lg border text-sm">
+            </Step>
+
+            <Step n={2} title="Your work" className="lg:col-span-3">
+              <div>
+                <span className={label} id="g-file-label">Upload it</span>
+                <label
+                  htmlFor="g-file"
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    setDragging(true)
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={onDrop}
+                  className={cn(
+                    "flex min-h-28 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed p-4 text-center text-sm transition-colors hover:bg-muted/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                    dragging && "border-primary bg-primary/10",
+                    fileName && "border-solid",
+                  )}
+                >
+                  <input
+                    ref={fileRef}
+                    id="g-file"
+                    name="file"
+                    type="file"
+                    accept=".pdf,.docx,.txt,.md"
+                    className="sr-only"
+                    aria-labelledby="g-file-label"
+                    aria-describedby="g-file-hint"
+                    onChange={(e) => setFileName(e.target.files?.[0]?.name ?? null)}
+                  />
+                  {fileName ? (
+                    <span className="flex max-w-full items-center gap-2 font-medium">
+                      <FileText className="size-4 shrink-0 text-primary" aria-hidden="true" />
+                      <span className="[overflow-wrap:anywhere]">{fileName}</span>
+                    </span>
+                  ) : (
+                    <>
+                      <Upload className="size-5 text-muted-foreground" aria-hidden="true" />
+                      <span>
+                        <span className="font-medium text-primary">Choose a file</span> or drag it here
+                      </span>
+                    </>
+                  )}
+                  <span id="g-file-hint" className="text-xs text-muted-foreground">
+                    PDF, Word or .txt, read on your device, any size
+                  </span>
+                </label>
+                {fileName && (
+                  <button type="button" onClick={clearFile} className="mt-1.5 inline-flex min-h-6 items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+                    <X className="size-3" aria-hidden="true" />
+                    Remove file
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="g-text" className={label}>
+                  {fileName ? "Anything to add" : "Or paste it here"}
+                </label>
+                <Textarea id="g-text" name="text" className="min-h-48" maxLength={200_000} aria-describedby={criteriaInSections(group, taskType) ? "g-text-hint" : undefined} placeholder="Paste your essay, report or answers" />
+                {criteriaInSections(group, taskType) && (
+                  <p id="g-text-hint" className={hint}>
+                    It can go in unfinished: a criterion you haven&apos;t written a section for yet is shown as not started, not marked down.
+                  </p>
+                )}
+              </div>
+            </Step>
+
+            <Step n={3} title="What's being marked" className="lg:col-span-2">
+              <div role="group" aria-labelledby="g-criteria-label" aria-describedby="g-criteria-hint">
+                <p id="g-criteria-label" className={label}>
+                  {preview.label}
+                </p>
+                <div className="grid gap-2">
                   {preview.criteria.map((c) => {
-                    const skipped = tickedIds.length > 0 && !tickedIds.includes(c.id)
+                    const on = tickedIds.includes(c.id)
                     return (
-                      <li key={c.id} className={cn("flex items-center gap-3 px-3 py-2.5", skipped && "text-muted-foreground")}>
-                        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted font-mono text-xs font-semibold">{c.id}</span>
-                        <span className="flex-1">{c.name}</span>
-                        <span className="text-xs text-muted-foreground tabular">{skipped ? "Not marked" : `/${c.max}`}</span>
-                      </li>
+                      <label
+                        key={c.id}
+                        className={cn(
+                          "flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-muted/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                          on && "border-primary bg-primary/10 hover:bg-primary/15",
+                        )}
+                      >
+                        <input type="checkbox" className="sr-only" checked={on} onChange={() => toggle(c.id)} />
+                        <span
+                          className={cn("grid size-6 shrink-0 place-items-center rounded-md border font-mono text-xs font-semibold", on && "border-primary bg-primary text-primary-foreground")}
+                          aria-hidden="true"
+                        >
+                          {on ? <Check className="size-3.5" /> : c.id}
+                        </span>
+                        <span className="flex-1 leading-snug">
+                          <span className="sr-only">Criterion {c.id}: </span>
+                          {c.name}
+                        </span>
+                        <span className="text-xs text-muted-foreground tabular-nums">out of {c.max}</span>
+                      </label>
                     )
                   })}
-                </ul>
+                </div>
+                <p id="g-criteria-hint" className={hint} aria-live="polite">
+                  {tickedIds.length && tickedIds.length < preview.criteria.length
+                    ? `Grading ${[...tickedIds].sort().join(", ")} only, with feedback on just ${tickedIds.length === 1 ? "that one" : "those"}.`
+                    : `Grading all ${preview.criteria.length} criteria. Tick only the ones your teacher is marking.`}
+                </p>
               </div>
-            </div>
-          </Panel>
-        )}
-      </div>
-    </div>
-  )
-}
 
-function List({ title, items }: { title: string; items: string[] }) {
-  if (items.length === 0) return null
-  return (
-    <div>
-      <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h4>
-      <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
-        {items.map((s, i) => <li key={i}>{s}</li>)}
-      </ul>
-    </div>
-  )
-}
+              <details className="group rounded-lg border">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-3 text-sm font-medium hover:bg-muted/60 [&::-webkit-details-marker]:hidden">
+                  Use your teacher&apos;s rubric instead
+                  <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+                </summary>
+                <div className="border-t p-3">
+                  <label htmlFor="g-brief" className={label}>Teacher&apos;s rubric</label>
+                  <Textarea id="g-brief" name="rubric" rows={4} maxLength={20_000} aria-describedby="g-brief-hint" placeholder={rubricExample} />
+                  <p id="g-brief-hint" className={hint}>One criterion per line, with its maximum mark. Leave empty to use the IB criteria above.</p>
+                </div>
+              </details>
 
-function Evaluation({ result, markInput }: { result: GradeResult; markInput: MarkInput | null }) {
-  const ai = useAiMarks(markInput)
-  // With the on-device AI on, its mark and comment replace the checklist estimate for each criterion it can mark.
-  const criteria = result.criteria.map((c) => {
-    const reply = ai.on ? ai.replies[c.id] : undefined
-    const marked = reply === undefined ? null : parseMark(reply, c.max)
-    const byAi = marked?.score != null
-    return { ...c, score: marked?.score ?? c.score, marked: byAi ? marked : null, waiting: ai.on && !ai.settled && !!c.asks && !byAi }
-  })
-  const waiting = criteria.some((c) => c.waiting)
-  const byAi = criteria.some((c) => c.marked)
-  const total = criteria.reduce((a, c) => a + c.score, 0)
-  const max = criteria.reduce((a, c) => a + c.max, 0)
-  const grade = !byAi ? result.overall_grade : markInput?.programme === "MYP" ? mypGradeFromTotal(Math.round((total / max) * 32)) : percentToGrade((total / max) * 100, DEFAULT_DP_BOUNDARIES)
-  const summary = byAi
-    ? `Marked by the on-device AI: ${criteria.map((c) => `${c.name} ${c.score}/${c.max}${c.marked ? "" : " (checklist estimate)"}`).join(", ")}.`
-    : result.summary
-  return (
-    <div className="grid gap-4">
-      {/* A 1–7 grade needs every criterion. With only some ticked, show the marks (out of 8 each in the MYP). */}
-      <Panel title={`${byAi || waiting ? "AI" : "Estimated"} ${result.partial ? "mark" : "grade"}`}>
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-          {waiting ? (
-            <Loader2 className="size-10 animate-spin text-muted-foreground" aria-hidden="true" />
-          ) : result.partial ? (
-            <span className="inline-flex items-baseline gap-0.5 font-mono font-semibold tracking-tight tabular-nums">
-              <span className="text-7xl">{total}</span>
-              <span className="text-sm font-medium text-muted-foreground">/{max}</span>
-            </span>
-          ) : (
-            <div className="grid justify-items-start gap-1">
-              <GradeNumber grade={grade} size="xl" />
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {total}/{max} marks
-              </span>
-            </div>
-          )}
-          <p className="text-sm">{waiting ? "The AI is reading and marking your work. Each mark appears below as soon as it is ready." : summary}</p>
-        </div>
-      </Panel>
+              <MarkerChoice
+                value={marker}
+                hostedAi={hostedAi}
+                onChange={(next) => {
+                  writeMarker(next)
+                  setChosen(next)
+                }}
+              />
+            </Step>
 
-      <AiPanel ai={ai} />
-
-      {criteria.map((c) => (
-        <Panel
-          key={c.id}
-          title={`Criterion ${c.id}: ${c.name}`}
-          action={
-            c.waiting ? (
-              <Loader2 className="size-5 animate-spin text-muted-foreground" aria-label="Waiting for the AI" />
-            ) : (
-              <span className="font-mono text-lg font-semibold tabular">{c.score}<span className="text-sm text-muted-foreground">/{c.max}</span></span>
-            )
-          }
-        >
-          {c.waiting ? (
-            <p className="text-sm text-muted-foreground">Waiting for the AI&apos;s mark…</p>
-          ) : (
-            <div className="grid gap-3">
-              <div className="h-2 overflow-hidden rounded-full bg-muted" role="img" aria-label={`${c.score} out of ${c.max}`}>
-                <div className="h-full rounded-full bg-primary" style={{ width: `${c.max ? Math.min(100, (c.score / c.max) * 100) : 0}%` }} />
+            <div className="grid gap-3 lg:col-span-5">
+              {error && (
+                <p role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  {error}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <Button type="submit" size="lg" className="h-11 w-full px-6 sm:w-auto" disabled={busy}>
+                  {busy ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
+                  {stage ? STAGE_TEXT[stage] : "Grade my task"}
+                </Button>
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Lock className="size-3" aria-hidden="true" />
+                  Academia never saves your work.
+                </p>
               </div>
-              {c.marked ? (
-                // The AI read the work, so its comment replaces the checklist's band line and lists.
-                <>
-                  {c.marked.why && <p className="text-sm">{c.marked.why}</p>}
-                  {c.marked.improve && <p className="text-sm"><span className="font-medium">To improve: </span>{c.marked.improve}</p>}
-                </>
-              ) : (
-                <>
-                  <p className="text-sm"><span className="font-medium">Band {c.band}.</span> {c.justification}</p>
-                  <List title="Strengths" items={c.strengths} />
-                  <List title="To improve" items={c.improvements} />
-                </>
+              {stage && (
+                // Each step is shown half done: how long a step takes isn't known.
+                <Progress value={Math.round(((steps.indexOf(stage) + 0.5) / steps.length) * 100)}>
+                  <ProgressLabel>{STAGE_TEXT[stage]}</ProgressLabel>
+                  <span className="ml-auto text-sm text-muted-foreground tabular-nums">
+                    Step {steps.indexOf(stage) + 1} of {steps.length}
+                  </span>
+                </Progress>
               )}
             </div>
-          )}
+          </form>
         </Panel>
-      ))}
+      </div>
 
-      <Panel title="Next steps">
-        <ol className="list-decimal space-y-1 pl-5 text-sm">
-          {result.next_steps.map((s, i) => <li key={i}>{s}</li>)}
-        </ol>
-        {result.caveats && <p className="mt-3 text-xs text-muted-foreground">Note: {result.caveats}</p>}
-        <p className="mt-3 text-xs text-muted-foreground">This is an estimate against IB criteria, not an official mark. Your teacher&apos;s grade is what counts.</p>
-      </Panel>
+      {result && (
+        <>
+          {!editing && (
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[var(--radius-card)] border bg-card px-[var(--card-pad)] py-3 shadow-card">
+              <p className="text-sm">
+                <span className="text-muted-foreground">Graded: </span>
+                <span className="font-medium">{graded}</span>
+              </p>
+              <Button variant="outline" className="h-11 sm:h-9" onClick={() => setEditing(true)}>
+                <PencilLine aria-hidden="true" />
+                Change it or grade another
+              </Button>
+            </div>
+          )}
+          <Evaluation key={`${gradeNo}:${marker}`} result={result} markInput={feedback} marker={marker} />
+        </>
+      )}
     </div>
   )
 }

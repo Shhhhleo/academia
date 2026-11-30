@@ -15,12 +15,34 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { deleteAssessment, restoreAssessment } from "@/lib/data/actions"
-import { KIND_LABEL } from "@/lib/data/schemas"
+import { ASSESSMENT_KINDS, KIND_LABEL } from "@/lib/data/schemas"
 import type { Assessment } from "@/lib/data/types"
 import { CRITERIA, type Criterion } from "@/lib/grades"
 import { cn } from "@/lib/utils"
 
-type SortKey = "title" | "subject" | "date" | "result"
+export const SORT_KEYS = ["date", "title", "subject", "kind", "result", "status"] as const
+export type SortKey = (typeof SORT_KEYS)[number]
+export type SortState = { key: SortKey; dir: "asc" | "desc" }
+export const SORT_LABEL: Record<SortKey, string> = {
+  date: "Due date",
+  title: "Title",
+  subject: "Subject",
+  kind: "Type",
+  result: "Result",
+  status: "Status",
+}
+export const GROUP_KEYS = ["none", "subject", "kind", "status", "month"] as const
+export type GroupKey = (typeof GROUP_KEYS)[number]
+export const GROUP_LABEL: Record<GroupKey, string> = {
+  none: "No grouping",
+  subject: "Subject",
+  kind: "Type",
+  status: "Status",
+  month: "Month",
+}
+
+const statusRank = (a: Assessment) => (a.status === "upcoming" ? 0 : a.counts ? 1 : 2)
+const STATUS_NAME = ["Upcoming", "Counted", "Not counted"]
 
 export function resultText(a: Assessment, programme: "MYP" | "DP") {
   if (a.status === "upcoming") return null
@@ -43,14 +65,23 @@ export function AssessmentTable({
   rows,
   showSubject = true,
   emptyLabel = "No assessments yet.",
+  sort: controlledSort,
+  onSortChange,
+  group = "none",
 }: {
   rows: Assessment[]
   showSubject?: boolean
   emptyLabel?: string
+  /** Pass both `sort` and `onSortChange` to control sorting from outside (header clicks then call onSortChange). */
+  sort?: SortState
+  onSortChange?: (next: SortState) => void
+  group?: GroupKey
 }) {
   const { subjects } = useShell()
   const byId = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects])
-  const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "date", dir: "desc" })
+  const [ownSort, setOwnSort] = useState<SortState>({ key: "date", dir: "desc" })
+  const sort = controlledSort ?? ownSort
+  const setSort = onSortChange ?? setOwnSort
   const [editing, setEditing] = useState<Assessment | null>(null)
   const [, start] = useTransition()
 
@@ -61,11 +92,36 @@ export function AssessmentTable({
         ? a.title.toLowerCase()
         : sort.key === "subject"
           ? (byId.get(a.subject_id)?.name ?? "").toLowerCase()
-          : sort.key === "result"
-            ? resultValue(a)
-            : a.due_on
+          : sort.key === "kind"
+            ? KIND_LABEL[a.kind].toLowerCase()
+            : sort.key === "status"
+              ? statusRank(a)
+              : sort.key === "result"
+                ? resultValue(a)
+                : a.due_on
     return [...rows].sort((a, b) => (val(a) < val(b) ? -dir : val(a) > val(b) ? dir : 0))
   }, [rows, sort, byId])
+
+  const sections = useMemo(() => {
+    if (group === "none") return [{ id: "all", label: null as string | null, rows: sorted }]
+    const of = (a: Assessment): [string, string] =>
+      group === "subject"
+        ? [(byId.get(a.subject_id)?.name ?? "").toLowerCase(), byId.get(a.subject_id)?.name ?? "Unknown"]
+        : group === "kind"
+          ? [String(ASSESSMENT_KINDS.indexOf(a.kind)), KIND_LABEL[a.kind]]
+          : group === "status"
+            ? [String(statusRank(a)), STATUS_NAME[statusRank(a)]]
+            : [a.due_on.slice(0, 7), format(parseISO(a.due_on), "MMMM yyyy")]
+    const map = new Map<string, { id: string; label: string; rows: Assessment[] }>()
+    for (const a of sorted) {
+      const [id, label] = of(a)
+      const g = map.get(id) ?? { id, label, rows: [] }
+      g.rows.push(a)
+      map.set(id, g)
+    }
+    const flip = group === "month" && sort.key === "date" && sort.dir === "desc" ? -1 : 1
+    return [...map.values()].sort((x, y) => flip * x.id.localeCompare(y.id))
+  }, [sorted, group, byId, sort])
 
   const remove = (a: Assessment) =>
     start(async () => {
@@ -90,7 +146,7 @@ export function AssessmentTable({
       <th scope="col" aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} className={cn("px-3 py-2.5 font-medium", className)}>
         <button
           type="button"
-          onClick={() => setSort((s) => ({ key, dir: s.key === key && s.dir === "desc" ? "asc" : "desc" }))}
+          onClick={() => setSort({ key, dir: active && sort.dir === "desc" ? "asc" : "desc" })}
           className="inline-flex items-center gap-1 rounded hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           {label}
@@ -114,16 +170,29 @@ export function AssessmentTable({
               {showSubject && header("subject", "Subject")}
               {header("date", "Date")}
               {header("result", "Result")}
-              <th scope="col" className="px-3 py-2.5 font-medium">
-                Status
-              </th>
+              {header("status", "Status")}
               <th scope="col" className="w-12 pr-[var(--card-pad)]">
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y">
-            {sorted.map((a) => {
+          {sections.map((sec) => (
+            <tbody key={`${sort.key}-${sort.dir}-${group}-${sec.id}`} className="anim-fade divide-y">
+              {sec.label != null && (
+                <tr className="bg-surface-2/40">
+                  <th
+                    scope="rowgroup"
+                    colSpan={showSubject ? 6 : 5}
+                    className="py-2 pr-[var(--card-pad)] pl-[var(--card-pad)] text-left text-xs font-medium"
+                  >
+                    {sec.label}
+                    <span className="ml-2 font-mono font-normal tabular text-muted-foreground">
+                      {sec.rows.length} {sec.rows.length === 1 ? "task" : "tasks"}
+                    </span>
+                  </th>
+                </tr>
+              )}
+              {sec.rows.map((a) => {
               const s = byId.get(a.subject_id)
               const result = s ? resultText(a, s.programme) : null
               const pct = a.raw_score != null && a.max_score ? (a.raw_score / a.max_score) * 100 : null
@@ -188,8 +257,9 @@ export function AssessmentTable({
                   </td>
                 </tr>
               )
-            })}
-          </tbody>
+              })}
+            </tbody>
+          ))}
         </table>
       </div>
 
