@@ -296,6 +296,16 @@ const SECTIONED_GROUPS = new Set(["Arts", "Design", "Personal project", "The art
  * Work written as a part per criterion that is handed in bit by bit: an arts process journal, a design folder, the personal project report, any portfolio.
  * Only this work can have a criterion that is "not started". An essay or a test answers every criterion with the same writing.
  */
+/**
+ * What markers of a subject look for that its criteria don't spell out, given to the AI marker.
+ * Add a subject only from what its guide says and what real teacher-marked work shows the marker getting wrong.
+ */
+const MARKING_NOTES: Record<string, string> = {
+  "Personal project":
+    "First check that the student says what they will make. The product is a thing (a podcast, a model, an app). If the product goal is only a target, such as a number of views, say that the product is not stated and that the target belongs in the success criteria. Success criteria judge the product, never the learning goal, so do not ask for them to be tied to the learning goal: each should be specific and testable, and the reason for its levels should come from research. The plan is dated steps, each linked to a success criterion; the same step repeated many times is not detail. For ATL skills, one or two skills explained through several specific actions, each with how it helped reach the goal, are worth more than a list of many skills. The personal project has no statement of inquiry, so never ask for a link to one.",
+}
+export const markingNotes = (group: string | undefined) => (group ? MARKING_NOTES[group] : undefined)
+
 export const criteriaInSections = (group: string | undefined, taskType: string) => taskType === "Project / portfolio" || (!!group && SECTIONED_GROUPS.has(group))
 
 /** Task types that exist for this programme and subject group (no lab reports in English, no IA in the MYP). */

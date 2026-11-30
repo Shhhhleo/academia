@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Cpu, FolderOpen, Loader2, RotateCw, Square } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -8,7 +8,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { deviceSupport, generate, stopAi, type Support } from "@/lib/grader/ai/client"
 import { allowFolder, canChooseFolder, chooseFolder, forgetFolder, modelDownloaded, savedFolder, type SavedFolder } from "@/lib/grader/ai/folder"
 import type { Mark, Step } from "@/lib/grader/ai/hosted"
-import { buildMarkMessages, MARK_PREFILL, MARK_TOKENS, parseMark, workForMarking, type MarkInput } from "@/lib/grader/ai/prompt"
+import { buildMarkMessages, hostedBatches, interleave, MARK_PREFILL, MARK_TOKENS, mergeMarks, parseMark, workForHosted, workForMarking, type MarkInput } from "@/lib/grader/ai/prompt"
 import { CHAT_MODEL_MB } from "@/lib/grader/ai/protocol"
 
 /** Who marks the work: an open-source AI on a server, the same kind of AI in the student's browser, or the checklist alone. */
@@ -68,28 +68,45 @@ function friendly(message: string) {
  */
 export function useAiMarks(input: MarkInput | null, marker: Marker) {
   const [phase, setPhase] = useState<Phase>({ kind: "starting" })
-  const [hosted, setHosted] = useState<{ marks: Record<string, Mark>; steps: Step[]; imagesUnread?: boolean }>({ marks: {}, steps: [] })
+  const [hosted, setHosted] = useState<{ marks: Record<string, Mark>; steps: Step[][]; imagesUnread?: boolean }>({ marks: {}, steps: [] })
   const [attempt, setAttempt] = useState(0)
 
-  // ── Hosted: one request, every criterion ──
+  // ── Hosted: one request for work that fits, a few for a long report written as a part per criterion ──
+  const batches = useMemo(() => (marker === "hosted" && input ? hostedBatches(input) : []), [marker, input])
+  /** The requests already answered, so "Try again" doesn't mark them twice. */
+  const answered = useRef(new Set<number>())
   useEffect(() => {
-    if (marker !== "hosted" || !input) return
+    if (!batches.length) return
     const abort = new AbortController()
-    fetch("/api/grader/mark", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal: abort.signal })
-      .then(async (res) => {
-        const json = await res.json().catch(() => null)
-        if (abort.signal.aborted) return
-        if (res.ok && json?.marks) {
-          setHosted({ marks: json.marks, steps: Array.isArray(json.steps) ? json.steps : [], imagesUnread: json.imagesUnread === true })
-          setPhase({ kind: "done" })
-        } else if (res.status === 429) setPhase({ kind: "busy", retryAfter: Number(json?.retryAfter) || 60 })
-        else setPhase({ kind: "error", message: res.status === 503 ? "The AI marker isn't switched on for this site yet." : "The AI marker couldn't mark this just now." })
-      })
-      .catch(() => {
-        if (!abort.signal.aborted) setPhase({ kind: "error", message: "The AI marker couldn't be reached. Check your connection." })
-      })
+    const run = async () => {
+      for (const [i, batch] of batches.entries()) {
+        if (answered.current.has(i)) continue
+        for (let tries = 0; ; tries++) {
+          const res = await fetch("/api/grader/mark", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(batch), signal: abort.signal })
+          const json = await res.json().catch(() => null)
+          if (res.ok && json?.marks) {
+            answered.current.add(i)
+            setHosted((h) => ({ marks: mergeMarks(h.marks, json.marks), steps: [...h.steps, Array.isArray(json.steps) ? json.steps : []], imagesUnread: h.imagesUnread || json.imagesUnread === true }))
+            break
+          }
+          const retryAfter = Number(json?.retryAfter) || 60
+          // The parts of a long report use most of a minute's free allowance, which refills within the minute: wait for it rather than leave the report half marked.
+          if (res.status === 429 && batches.length > 1 && retryAfter <= 90 && tries < 3) {
+            await new Promise((resolve) => setTimeout(resolve, (retryAfter + 1) * 1000))
+            if (abort.signal.aborted) return
+            continue
+          }
+          if (res.status === 429) return setPhase({ kind: "busy", retryAfter })
+          return setPhase({ kind: "error", message: res.status === 503 ? "The AI marker isn't switched on for this site yet." : "The AI marker couldn't mark this just now." })
+        }
+      }
+      setPhase({ kind: "done" })
+    }
+    run().catch(() => {
+      if (!abort.signal.aborted) setPhase({ kind: "error", message: "The AI marker couldn't be reached. Check your connection." })
+    })
     return () => abort.abort()
-  }, [marker, input, attempt])
+  }, [batches, attempt])
 
   // ── On this device ──
   const [support, setSupport] = useState<Support | null>(null)
@@ -158,7 +175,11 @@ export function useAiMarks(input: MarkInput | null, marker: Marker) {
     phase,
     marks,
     /** What to change, most valuable first. Only the hosted marker writes these. */
-    steps: marker === "hosted" ? hosted.steps : [],
+    steps: marker === "hosted" ? interleave(hosted.steps).slice(0, 5) : [],
+    /** How many requests the hosted marker needs: more than one for a long report, which takes a minute or two. */
+    parts: batches.length,
+    /** Part of the work was too long for the hosted marker to read whole. */
+    cut: batches.some((b) => workForHosted(b.text).cut),
     /** Pictures were added to the task but the AI could not read them. */
     imagesUnread: marker === "hosted" && !!hosted.imagesUnread,
     replies,
@@ -274,7 +295,7 @@ export function MarkerStatus({ ai }: { ai: Ai }) {
   const fallback = "Until then, the marks here are checklist estimates."
 
   if (marker === "hosted") {
-    if (phase.kind === "starting") return <Working>The AI marker is reading your work…</Working>
+    if (phase.kind === "starting") return <Working>{ai.parts > 1 ? "The AI marker reads a long report a part at a time, so this takes a minute or two…" : "The AI marker is reading your work…"}</Working>
     if (phase.kind === "busy" || phase.kind === "error")
       return (
         <div className="grid gap-2" role="status">
@@ -290,7 +311,7 @@ export function MarkerStatus({ ai }: { ai: Ai }) {
           </Button>
         </div>
       )
-    return null
+    return ai.cut ? <p className="text-xs text-muted-foreground">Part of your work is too long for the AI to read whole, so it read the start and the end of that part.</p> : null
   }
 
   // On this device.
