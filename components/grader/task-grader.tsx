@@ -15,7 +15,7 @@ import { Evaluation } from "@/components/grader/evaluation"
 import { useMounted } from "@/hooks/use-mounted"
 import { matchTask } from "@/lib/grader/ai/client"
 import type { MarkInput } from "@/lib/grader/ai/prompt"
-import { builtInRubric, criteriaInSections, isLanguageGroup, taskExample, taskTypesFor, WRITING_MODES, type GradeResult, type TaskType } from "@/lib/grader/rubrics"
+import { builtInRubric, criteriaInSections, isLanguageGroup, markingNotes, taskExample, taskTypesFor, WRITING_MODES, type GradeResult, type TaskType } from "@/lib/grader/rubrics"
 import { SUBJECT_GROUPS } from "@/lib/ib"
 
 const OTHER = "__other"
@@ -220,7 +220,7 @@ export function TaskGrader({ hostedAi }: { hostedAi: boolean }) {
         const markable = graded.criteria.flatMap(({ id, name, max, asks }) => (asks ? [{ id, name, max, asks }] : []))
         setFeedback(
           work.trim().split(/\s+/).length >= 20 && markable.length
-            ? { programme: programmeSent, year, subjectName, taskType, task, taskImages: pictures.length ? pictures : undefined, sections: criteriaInSections(group, taskType), criteria: markable, text: work }
+            ? { programme: programmeSent, year, subjectName, taskType, task, taskImages: pictures.length ? pictures : undefined, sections: criteriaInSections(group, taskType), notes: markingNotes(group), criteria: markable, text: work }
             : null,
         )
         setGraded(`${subjectName}, ${programmeSent} ${year}, ${taskType.toLowerCase()}`)

@@ -1,7 +1,9 @@
 // Marks the work with an open-source model on a hosted service, so students download nothing.
 // Used on the server only: it needs the provider's key, and the student's work is sent to the provider to be marked.
 import { z } from "zod"
-import { LEVELS, MAX_WORDS, STRICT, strands, student, workForMarking, type MarkInput } from "./prompt"
+import { LEVELS, STRICT, strands, student, workForHosted, type MarkInput } from "./prompt"
+
+export { workForHosted }
 import type { ChatMessage } from "./protocol"
 
 /**
@@ -20,6 +22,7 @@ export const markRequest = z.object({
   subjectName: z.string().trim().min(1).max(120),
   taskType: z.string().trim().min(1).max(60),
   task: z.string().max(5_000).optional(),
+  notes: z.string().trim().max(1_500).optional(),
   criteria: z
     .array(z.object({ id: z.string().trim().min(1).max(4), name: z.string().trim().min(1).max(80), max: z.number().int().min(1).max(40), asks: z.array(z.string().trim().max(200)).max(8) }))
     .min(1)
@@ -41,20 +44,6 @@ export interface Mark {
 export interface Step {
   criterion: string
   action: string
-}
-
-/** The work as the hosted model reads it. Long work with a "Criterion B" style heading per section is cut section by section, so no criterion's section is dropped. */
-// shortcut: only headings that say "Criterion X" are recognised; sections headed otherwise ("Planning") are cut from both ends like any long work. Upgrade if students' reports use other headings.
-export function workForHosted(text: string): { work: string; cut: boolean } {
-  if (text.trim().split(/\s+/).length <= MAX_WORDS) return { work: text.trim(), cut: false }
-  const parts = text.split(/^(?=[ \t]*Criteri(?:on|a)\s+[A-H]\b)/im).map((p) => p.trim()).filter(Boolean)
-  if (parts.length < 2) return workForMarking(text)
-  const share = Math.floor(MAX_WORDS / parts.length)
-  const kept = parts.map((p) => {
-    const words = p.split(/\s+/)
-    return words.length <= share ? p : `${words.slice(0, share).join(" ")}\n[…]`
-  })
-  return { work: kept.join("\n\n"), cut: true }
 }
 
 /** Reads the pictures pasted under the task into text. Null on any failure; only a status or error name is logged, never content. */
@@ -106,7 +95,7 @@ export function buildHostedMessages(input: MarkInput, pictures?: string): ChatMe
       content: `Mark this work (${input.taskType}) on each criterion below, each from 0 to 8, judging each on its own.
 
 ${criteria}
-${context ? `\n${context}\n` : ""}
+${input.notes ? `\nHow this subject is marked:\n${input.notes}\n` : ""}${context ? `\n${context}\n` : ""}
 ${LEVELS}
 
 The student's work:
@@ -114,7 +103,9 @@ The student's work:
 ${work}
 """
 
-${cut ? "Where the work shows […], part of it was left out to fit.\n\n" : ""}${
+The work was copied out of the student's document: a table can come out with its cells out of order, and pictures, charts and figures are not shown. Do not mark the work down for layout, or for a figure it refers to that you cannot see.${cut ? " Where the work shows […], part of it was left out to fit." : ""}
+
+${
         // Only work written as a part per criterion can have a criterion that is not started. An essay answers every criterion with the same writing.
         input.sections
           ? `Work like a portfolio, design folder, process journal or project report often has a separate part for each criterion, and the student may not have written every part yet. For each criterion give: "section", the heading or a few words naming the part of the work written for that criterion ("whole work" if the work is one piece), or "none" if no part of the work was written for it; "why", one sentence on what that part does well and what it lacks for the criterion; "improve", one sentence with the single most useful change; then "mark", a whole number from 0 to 8, judged on that part alone. A criterion with "section" "none" has not been started: its mark is 0, "why" says that no part of the work covers it, and "improve" says what to write first. Work that is there but does not do what a criterion asks gets a low mark, not "none".`

@@ -5,7 +5,7 @@ import { gradeTask } from "../score"
 import { chunkText, cosine, coverageFromMatch } from "./meaning"
 import { cachePath, folderCache } from "./folder"
 import { buildHostedMessages, HOSTED_MODEL, markHosted, markRequest, readHostedAnswer, VISION_MODEL, workForHosted } from "./hosted"
-import { buildMarkMessages, MARK_PREFILL, parseMark, workForMarking } from "./prompt"
+import { buildMarkMessages, HOSTED_WORDS, hostedBatches, interleave, MARK_PREFILL, mergeMarks, parseMark, workForMarking } from "./prompt"
 
 const req = (o: Record<string, string>) =>
   gradeRequest.parse({ programme: "MYP", subjectName: "English", subjectGroup: "Language and literature", year: "3", taskType: "Practice worksheet", ...o })
@@ -284,16 +284,55 @@ describe("hosted marking (no download)", () => {
     expect(body!.response_format.json_schema.schema.properties.criteria.items.required).toEqual(["id", "why", "improve", "mark"])
   })
 
-  it("cuts long work section by section, so no criterion's section is dropped", () => {
+  it("cuts work that still doesn't fit part by part, keeping the start and the end of every criterion's part", () => {
     expect(workForHosted("  short work ")).toEqual({ work: "short work", cut: false })
-    const section = (id: string) => `Criterion ${id}\n${Array.from({ length: 1000 }, (_, i) => `${id.toLowerCase()}${i}`).join(" ")}`
+    const section = (id: string) => `Criterion ${id}\n${Array.from({ length: 1500 }, (_, i) => `${id.toLowerCase()}${i}`).join(" ")}`
     const { work, cut } = workForHosted(["A", "B", "C", "D"].map(section).join("\n\n"))
     expect(cut).toBe(true)
-    for (const id of ["A", "B", "C", "D"]) expect(work).toContain(`Criterion ${id} ${id.toLowerCase()}0 `)
-    expect(work.split(/\s+/).length).toBeLessThanOrEqual(2400 + 8)
-    expect(work).not.toContain("d999")
-    const plain = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(" ")
-    expect(workForHosted(plain)).toEqual(workForMarking(plain))
+    for (const id of ["A", "B", "C", "D"]) {
+      expect(work).toContain(`Criterion ${id} ${id.toLowerCase()}0 `)
+      expect(work).toContain(`${id.toLowerCase()}1499`)
+    }
+    expect(work.split(/\s+/).length).toBeLessThanOrEqual(HOSTED_WORDS + 8)
+    expect(work).not.toContain("d1000")
+    const plain = Array.from({ length: 5000 }, (_, i) => `w${i}`).join(" ")
+    expect(workForHosted(plain)).toEqual(workForMarking(plain, HOSTED_WORDS))
+  })
+
+  it("sends a long report a few parts at a time, each with the criteria its parts were written for", () => {
+    const part = (id: string, n: number) => `Criterion ${id}: heading\n${Array.from({ length: n }, (_, i) => `${id.toLowerCase()}${i}`).join(" ")}`
+    const criteria = ["A", "B", "C"].map((id) => ({ id, name: id, max: 8, asks: [] }))
+    const report = { ...input, sections: true, taskImages: ["data:image/png;base64,AAAA"], criteria, text: `My project\n\n${part("A", 3000)}\n\n${part("B", 800)}\n\n${part("C", 2500)}` }
+    const batches = hostedBatches(report)
+    expect(batches.map((b) => b.criteria.map((c) => c.id))).toEqual([["A", "B"], ["C"]])
+    expect(batches[0].text).toMatch(/^My project\n\nCriterion A/)
+    expect(batches[0].text).toContain("b799")
+    expect(batches[1].text).toMatch(/^Criterion C: heading\nc0 /)
+    expect(batches.map((b) => b.taskImages?.length)).toEqual([1, undefined])
+    // Every word of the report is in exactly one request.
+    expect(batches.flatMap((b) => b.text.split(/\s+/)).length).toBe(report.text.split(/\s+/).length)
+    // A criterion with no heading of its own could be written anywhere, so every request asks about it.
+    expect(hostedBatches({ ...report, text: `${part("A", 3000)}\n\n${part("B", 2000)}` }).map((b) => b.criteria.map((c) => c.id))).toEqual([["A", "C"], ["B", "C"]])
+    // Work that fits, an essay, and a report with no criterion headings each go in one request.
+    expect(hostedBatches({ ...report, text: part("A", 100) })).toHaveLength(1)
+    expect(hostedBatches({ ...report, sections: false })).toHaveLength(1)
+    expect(hostedBatches({ ...report, text: Array.from({ length: 6000 }, () => "w").join(" ") })).toHaveLength(1)
+  })
+
+  it("combines the answers to several requests", () => {
+    const started = { score: 5, why: "", improve: "" }
+    const none = { score: 0, why: "", improve: "", notStarted: true as const }
+    expect(mergeMarks<{ score: number; notStarted?: true }>({ A: started, C: none }, { B: started, C: started })).toEqual({ A: started, B: started, C: started })
+    expect(mergeMarks<{ score: number; notStarted?: true }>({ C: started }, { C: none })).toEqual({ C: started })
+    expect(interleave([["a1", "a2", "a3"], ["b1"], []])).toEqual(["a1", "b1", "a2", "a3"])
+  })
+
+  it("passes on how the subject is marked, and that tables and figures may not have survived the copy", () => {
+    const sent = buildHostedMessages({ ...input, notes: "The product is a thing." })[1].content
+    expect(sent).toContain("How this subject is marked:\nThe product is a thing.")
+    expect(sent).toContain("Do not mark the work down for layout")
+    expect(buildHostedMessages(input)[1].content).not.toContain("How this subject is marked")
+    expect(markRequest.safeParse({ ...input, notes: "x".repeat(1501) }).success).toBe(false)
   })
 
   it("sends the pictures' text to the marker and never the pictures themselves", async () => {
