@@ -40,6 +40,7 @@ const c = (id: string, name: string, kind: Kind, keywords = "", max = 8): Rubric
 })
 
 /** MYP criteria per subject group (each 0–8), with the ideas each criterion rewards. */
+// IB criteria last checked: 2026-12-01
 export const MYP_RUBRICS: Record<string, RubricCriterion[]> = {
   "Language and literature": [
     c("A", "Analysing", "content", "analys, effect, reader, technique, theme, purpose, impl, suggest, connotation, symbol, imagery, tone, context, character"),
